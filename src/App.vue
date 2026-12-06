@@ -1,0 +1,2497 @@
+<script setup>
+/**
+ * ============================================================
+ *  深海捕鱼 · 主界面
+ *  开始界面（标题 + 进入按钮）/ HUD / 单线商店 / 暂停
+ *  所有 3D 逻辑在 src/game/ 下
+ * ============================================================
+ */
+import { ref, reactive, computed, onMounted, onBeforeUnmount, watch } from 'vue'
+import { FishingGame } from './game/engine.js'
+import { TOOL_LEVELS, MYSTIC } from './game/config.js'
+import CapsulePuzzle from './components/CapsulePuzzle.vue'
+import StartScene from './components/StartScene.vue'
+
+const canvasRef = ref(null)
+const phase = ref('menu') // menu=开始界面 playing=游戏中 paused=暂停
+const shopOpen = ref(false)
+const nearShopTip = ref(false) // 玩家靠近岛上商店
+
+// 游戏状态（engine 直接读写）
+const state = reactive({
+  gold: 0,
+  fishCount: 0,
+  toolLevel: 0, // 单线渔具等级（已解锁到第几级）：0徒手 1鱼竿 2鱼饵 3鱼枪 4渔网 5黄金渔网
+  activeTool: 0, // 当前拿在手上的渔具（只能是已解锁的等级）
+  fragments: 0,  // 时光胶囊碎片（= 已升级次数）
+  capsule: false, // 时光胶囊是否集齐
+  mysticOpen: false, // 神秘海域是否已开启
+})
+
+// ---------- 时光胶囊拼图 ----------
+const FRAG_TOTAL = MYSTIC.fragmentTotal
+const puzzleOpen = ref(false)        // 拼图面板是否打开
+const puzzleFresh = ref(false)       // 本次是「刚获得碎片」的弹窗（带开启/关闭按钮）
+const puzzleHighlight = ref(-1)      // 刚刚点亮的那一片（0 基）
+const capsuleCinema = ref(false)     // 集齐后的演示动画
+const cinemaStep = ref(0)            // 动画分镜进度
+let cinemaTimers = []
+
+// ---------- 神秘海域 ----------
+const mysticDialog = ref(false)      // 「是否开启神秘海域」
+const mysticLocked = ref(false)      // 未解锁时的提示
+let mysticLockedTimer = 0
+const enteringMystic = ref(false)    // 驶入漩涡的转场
+const mermaidRealm = ref(false)      // 人鱼王国画面
+
+const capsuleProgress = computed(() => `${Math.min(state.fragments, FRAG_TOTAL)}/${FRAG_TOTAL}`)
+
+// ---------- 左侧「工具」面板 ----------
+const TOOL_ICONS = ['✋', '🎣', '🍤', '🪝', '🕸️', '👑']
+const toolsOpen = ref(false)
+const ownedTools = computed(() => TOOL_LEVELS.filter((t) => t.level <= state.toolLevel))
+const currentTool = computed(() => TOOL_LEVELS[state.activeTool] || TOOL_LEVELS[0])
+function toolIcon(level) {
+  return TOOL_ICONS[level] || '🎣'
+}
+function selectTool(level) {
+  if (level > state.toolLevel) return
+  const changed = game?.selectTool(level)
+  if (changed) toolsOpen.value = false
+  else if (level === state.activeTool) toolsOpen.value = false
+}
+
+// 界面提示
+const toast = ref('')
+const toastType = ref('info')
+const shaking = ref(false)
+let toastTimer = 0
+// 捕获反馈：每捕到一条鱼都单独弹一条（撒网一次捕多条时会向上堆叠）
+const catchFeed = ref([])
+let catchSeq = 0
+const baitActive = ref(false)
+const baitTimeLeft = ref(0)
+const webglError = ref('')
+const damageFlash = ref(0)
+let damageTimer = 0
+
+// ---------- 昼夜 ----------
+const dayInfo = reactive({
+  stage: 'day',          // day / dusk / night
+  secondsToNight: 120,
+  cycle: 0.3,
+  night: false,
+  tsunamiIn: null,       // 距海啸登陆秒数（非海啸日为 null）
+})
+const nightWarning = ref(0)      // 0 / 30 / 15：只在两个时间点弹一次
+const nightPenalty = ref(false)
+let nightWarnTimer = 0
+let nightPenaltyTimer = 0
+// 最后 15 秒：横幅常驻并显示实时倒计时
+const nightCountdown = computed(() => Math.max(0, Math.ceil(dayInfo.secondsToNight)))
+// ---------- 海啸 ----------
+const tsunamiWarn = ref(0)
+let tsunamiWarnTimer = 0
+const gameOver = ref(false)
+const gameOverReady = ref(false)
+let gameOverTimer = 0
+/** 海啸 15 秒时常驻实时倒计时 */
+const tsunamiCountdown = computed(() => Math.max(0, Math.ceil(dayInfo.tsunamiIn ?? 0)))
+const drowning = ref(false)
+const stageLabel = computed(() => {
+  if (dayInfo.stage === 'night') return '夜晚'
+  if (dayInfo.stage === 'dusk') return '黄昏'
+  return '白天'
+})
+function onDayTime(info) {
+  if (!info) return
+  dayInfo.stage = info.stage || 'day'
+  dayInfo.secondsToNight = info.secondsToNight ?? 120
+  dayInfo.cycle = info.cycle ?? 0
+  dayInfo.night = !!info.night
+  dayInfo.tsunamiIn = (info.tsunamiIn == null ? null : Math.max(0, info.tsunamiIn))
+}
+function onNightWarning(sec) {
+  nightWarning.value = sec || 15
+  clearTimeout(nightWarnTimer)
+  if (sec === 15) {
+    // 最后 15 秒：横幅常驻，显示实时倒计时，入夜后自动消失
+    nightWarnTimer = 0
+  } else {
+    // 30 秒：只提示 4 秒就自动收起
+    nightWarnTimer = setTimeout(() => (nightWarning.value = 0), 4000)
+  }
+}
+/** 海啸警告：比黑夜警告严重得多 —— 红黑警报样式，停留更久 */
+function onTsunamiWarning(sec) {
+  tsunamiWarn.value = sec || 30
+  clearTimeout(tsunamiWarnTimer)
+  if (sec === 15) {
+    // 15 秒：常驻到海啸真正登陆（倒计时归零），登陆后由 onDrownStart / onTsunamiSafe 收起
+    tsunamiWarnTimer = 0
+  } else {
+    // 30 秒：只提示 6.5 秒就自动收起，不做实时倒计时
+    tsunamiWarnTimer = setTimeout(() => (tsunamiWarn.value = 0), 6500)
+  }
+}
+
+// 夜里把常驻的黑夜横幅收起来（否则第二天白天又会冒出来继续倒计时）
+watch(
+  () => dayInfo.stage,
+  (s) => {
+    if (s === 'night') {
+      nightWarning.value = 0
+      clearTimeout(nightWarnTimer)
+      nightWarnTimer = 0
+    }
+  }
+)
+/** 海啸把玩家卷走 → 先播死亡动画，再显示结算按钮 */
+function onDrownStart() {
+  drowning.value = true
+  tsunamiWarn.value = 0        // 已经被卷走了，警报横幅收起
+  clearTimeout(tsunamiWarnTimer)
+  tsunamiWarnTimer = 0
+}
+/** 海啸登陆但玩家已在院子里 → 警报横幅收起，改为安全提示 */
+function onTsunamiLand(safe) {
+  tsunamiWarn.value = 0
+  clearTimeout(tsunamiWarnTimer)
+  tsunamiWarnTimer = 0
+  if (safe) showToast('🌊 海啸来了！你在院子里安然无恙', 'danger')
+}
+/** 溺水遮罩里气泡的位置/大小 */
+function bubbleDrift(n) {
+  const seed = (n * 137.5) % 100
+  return {
+    left: (6 + (seed % 88)) + '%',
+    width: (10 + (seed % 22)) + 'px',
+    height: (10 + (seed % 22)) + 'px',
+    animationDuration: (2.2 + (seed % 18) / 10) + 's',
+    animationDelay: (seed % 15) / 8 + 's',
+  }
+}
+function onGameOver() {
+  drowning.value = false
+  gameOver.value = true
+  gameOverReady.value = false
+  clearTimeout(gameOverTimer)
+  gameOverTimer = setTimeout(() => (gameOverReady.value = true), 1500)
+}
+function onNightPenalty() {
+  nightPenalty.value = true
+  clearTimeout(nightPenaltyTimer)
+  nightPenaltyTimer = setTimeout(() => (nightPenalty.value = false), 4200)
+}
+
+/** 被鲨鱼 / 电鳗撞到时的金币飘字 */
+function onDamage(v) {
+  damageFlash.value = v
+  clearTimeout(damageTimer)
+  damageTimer = setTimeout(() => (damageFlash.value = 0), 1400)
+}
+
+let game = null
+
+// ---------- 工具信息（单线） ----------
+const toolInfo = computed(() => TOOL_LEVELS[state.toolLevel] || TOOL_LEVELS[0])
+const toolNext = computed(() => TOOL_LEVELS[state.toolLevel + 1] || null)
+const hasBait = computed(() => toolInfo.value.bait)
+
+function showToast(msg, type = 'info') {
+  toast.value = msg
+  toastType.value = type
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => (toast.value = ''), 2400)
+}
+
+function onCatch(fish, gold) {
+  const id = ++catchSeq
+  const entry = {
+    id,
+    name: fish?.name || '海货',
+    gold,
+    size: fish?.size || 1,
+  }
+  // 只留一条提示：每捕到一条就覆盖上一条（不堆叠），动画重播一次
+  catchFeed.value = [entry]
+  setTimeout(() => {
+    catchFeed.value = catchFeed.value.filter((c) => c.id !== id)
+  }, 1600)
+}
+
+/** 被鲨鱼撞到时屏幕震动 */
+function shakeScreen() {
+  shaking.value = true
+  setTimeout(() => (shaking.value = false), 550)
+}
+
+// ---------- 界面控制 ----------
+/**
+ * 商店面板随时可以打开「看看」——玩家在海上有时候就想知道下一级要多少钱。
+ * 但真正的购买/升级必须人站在摊子跟前：不在商店范围内时，面板里所有
+ * 购买按钮都是灰的，点了只提示「要走到商店门口」。这样既不剥夺「查价」
+ * 的便利，也拦住了隔着半张地图远程升级。
+ */
+function toggleShop() {
+  if (phase.value !== 'playing') return
+  if (shopOpen.value) {
+    shopOpen.value = false
+    game?.setControlLock(false)
+    return
+  }
+  shopOpen.value = true
+  game?.setControlLock(true)
+  if (!nearShopTip.value) {
+    showToast('⚒️ 这里只能看看价目，购买要走到渔具摊跟前（Tab 打开）', 'info')
+  }
+}
+
+function togglePause() {
+  if (phase.value === 'menu') return // 开始界面不响应 Esc
+  if (phase.value === 'playing') {
+    phase.value = 'paused'
+    game?.setControlLock(true)
+  } else if (phase.value === 'paused') {
+    phase.value = 'playing'
+    game?.setControlLock(shopOpen.value)
+  }
+}
+
+/** 返回开始界面（保留当前进度） */
+function backToMenu() {
+  shopOpen.value = false
+  gameOver.value = false
+  gameOverReady.value = false
+  drowning.value = false
+  tsunamiWarn.value = 0
+  nightWarning.value = 0
+  phase.value = 'menu'
+  game?.setControlLock(true) // 世界继续渲染为背景，船锁定
+}
+
+function startGame() {
+  phase.value = 'playing'
+  shopOpen.value = false
+  game?.setRunning(true)
+  game?.setControlLock(false)
+}
+
+function restart() {
+  phase.value = 'playing'
+  shopOpen.value = false
+  gameOver.value = false
+  gameOverReady.value = false
+  drowning.value = false
+  tsunamiWarn.value = 0
+  nightWarning.value = 0
+  // 重置本局（重新开始）
+  state.gold = 0
+  state.fishCount = 0
+  state.toolLevel = 0
+  state.activeTool = 0
+  state.fragments = 0
+  state.capsule = false
+  state.mysticOpen = false
+  toolsOpen.value = false
+  puzzleOpen.value = false
+  puzzleFresh.value = false
+  puzzleHighlight.value = -1
+  capsuleCinema.value = false
+  capsuleReadyToPlay = false
+  cinemaTimers.forEach(clearTimeout)
+  cinemaTimers = []
+  mysticDialog.value = false
+  mysticLocked.value = false
+  enteringMystic.value = false
+  mermaidRealm.value = false
+  baitActive.value = false
+  baitTimeLeft.value = 0
+  game?.reset()
+  game?.setRunning(true)
+  game?.setControlLock(false)
+}
+
+function buyUpgrade() {
+  const nextLv = state.toolLevel + 1
+  const nextInfo = TOOL_LEVELS[nextLv]
+  if (!nextInfo) return
+  // 先立「演出中」的标记：engine 会同步回调 onFragment，不然拼图会抢在渔具卡片前面弹出来
+  toolGainActive.value = true
+  const res = game?.buyUpgrade()
+  if (!res || !res.ok) {
+    toolGainActive.value = false
+    if (res) showToast(res.msg, 'error')
+    return
+  }
+  // 先演「获得渔具」，演完再弹时光胶囊碎片
+  shopOpen.value = false
+  toolGained.value = {
+    ...nextInfo,
+    icon: toolIcon(nextLv),
+    prevRadius: (TOOL_LEVELS[nextLv - 1] || TOOL_LEVELS[0]).radius,
+  }
+  clearTimeout(toolGainTimer)
+  toolGainTimer = setTimeout(dismissToolGain, 1900)
+}
+
+/** 关掉「获得渔具」卡片；如果这时还有待展示的胶囊碎片，接着弹出来 */
+function dismissToolGain() {
+  clearTimeout(toolGainTimer)
+  toolGained.value = null
+  toolGainActive.value = false
+  if (pendingFragment.value) setTimeout(tryOpenPuzzle, 300)
+}
+
+// ---------- 时光胶囊拼图 ----------
+let capsuleReadyToPlay = false
+const toolGained = ref(null)       // 刚拿到的渔具（演出卡片）
+const toolGainActive = ref(false)  // 渔具演出是否正在进行
+const pendingFragment = ref(null)  // 等渔具演出结束后再弹的碎片
+let toolGainTimer = 0
+
+/** 升级成功 → 点亮一枚碎片；若渔具演出还没结束，先排队 */
+function onFragment(p) {
+  shopOpen.value = false
+  toolsOpen.value = false
+  pendingFragment.value = p
+  if (!toolGainActive.value) tryOpenPuzzle()
+}
+
+function tryOpenPuzzle() {
+  const p = pendingFragment.value
+  if (!p) return
+  pendingFragment.value = null
+  puzzleHighlight.value = p.index - 1
+  puzzleFresh.value = true
+  puzzleOpen.value = true
+  game?.setControlLock(true)
+}
+
+/** 五片集齐：等玩家关掉拼图，再播庆祝动画 */
+function onCapsuleComplete() {
+  capsuleReadyToPlay = true
+}
+
+function closePuzzle() {
+  puzzleOpen.value = false
+  puzzleFresh.value = false
+  puzzleHighlight.value = -1
+  if (capsuleReadyToPlay) {
+    capsuleReadyToPlay = false
+    playCapsuleCinema()
+    return
+  }
+  game?.setControlLock(false)
+}
+
+function playCapsuleCinema() {
+  capsuleCinema.value = true
+  cinemaStep.value = 0
+  game?.setControlLock(true)
+  cinemaTimers.forEach(clearTimeout)
+  cinemaTimers = [1, 2, 3, 4].map((s, i) =>
+    setTimeout(() => (cinemaStep.value = s), 650 + i * 1050)
+  )
+}
+
+function closeCinema() {
+  capsuleCinema.value = false
+  cinemaTimers.forEach(clearTimeout)
+  cinemaTimers = []
+  game?.setControlLock(false)
+  showToast('🌀 神秘海域已解锁 —— 驶向两座小岛东侧的外海', 'success')
+}
+
+// ---------- 神秘海域 ----------
+let lockedTimer = 0
+function onMysticLocked() {
+  mysticLocked.value = true
+  clearTimeout(lockedTimer)
+  lockedTimer = setTimeout(() => (mysticLocked.value = false), 3200)
+}
+
+function onMysticPrompt() {
+  mysticDialog.value = true
+  game?.setControlLock(true)
+}
+
+function acceptMystic() {
+  mysticDialog.value = false
+  game?.confirmOpenMystic()
+  game?.setControlLock(false)
+}
+
+function declineMystic() {
+  mysticDialog.value = false
+  game?.declineOpenMystic()
+  game?.setControlLock(false)
+}
+
+function onEnteringMystic() {
+  enteringMystic.value = true
+}
+
+function onMermaidRealm() {
+  enteringMystic.value = false
+  mermaidRealm.value = true
+}
+
+function leaveMermaid() {
+  mermaidRealm.value = false
+  game?.returnFromMermaid()
+}
+
+/** 打开拼图进度面板（左侧「胶囊」按钮） */
+function openPuzzleView() {
+  if (phase.value !== 'playing') return
+  toolsOpen.value = false
+  puzzleFresh.value = false
+  puzzleHighlight.value = -1
+  puzzleOpen.value = true
+  game?.setControlLock(true)
+}
+
+/** 人鱼王国画面的气泡 */
+const mrBubbles = Array.from({ length: 16 }, (_, i) => ({
+  left: (i * 61 + 7) % 100,
+  size: 6 + ((i * 13) % 22),
+  delay: ((i * 0.7) % 5).toFixed(2),
+  dur: (7 + ((i * 1.7) % 6)).toFixed(2),
+  drift: ((i * 23) % 60) - 30,
+}))
+function mrBubbleStyle(i) {
+  const b = mrBubbles[i]
+  return {
+    left: b.left + '%',
+    width: b.size + 'px',
+    height: b.size + 'px',
+    animationDelay: b.delay + 's',
+    animationDuration: b.dur + 's',
+    '--drift': b.drift + 'px',
+  }
+}
+
+// ---------- 生命周期 ----------
+onMounted(() => {
+  try {
+    game = new FishingGame(canvasRef.value, {
+      state,
+      toast: showToast,
+      onCatch,
+      toggleShop,
+      togglePause,
+      onBait: (active, sec) => {
+        baitActive.value = active
+        baitTimeLeft.value = sec
+      },
+      onNearShop: (v) => (nearShopTip.value = v),
+      onDamage,
+      onDayTime,
+      onTsunamiWarning,
+      onTsunamiLand,
+      onDrownStart,
+      onGameOver,
+      onNightWarning,
+      onNightPenalty,
+      onNightfall: ({ safe }) => { if (!safe) onNightPenalty() },
+      // 时光胶囊 / 神秘海域
+      onFragment,
+      onCapsuleComplete,
+      onMysticLocked,
+      onMysticPrompt,
+      onMysticEnterStart: onEnteringMystic,
+      onMermaidRealm,
+      shake: shakeScreen,
+    })
+    // 开始界面：世界渲染为背景（海面/鱼群动画），船锁定等待进入
+    game.setRunning(true)
+    game.setControlLock(true)
+  } catch (e) {
+    console.error('[App] 游戏初始化失败:', e && e.stack ? e.stack : e)
+    webglError.value = e?.message || String(e)
+  }
+})
+
+onBeforeUnmount(() => game?.dispose())
+</script>
+
+<template>
+  <div class="game-root" :class="{ shake: shaking, 'in-realm': mermaidRealm, 'in-cine': enteringMystic }">
+    <canvas ref="canvasRef" class="gl-canvas"></canvas>
+
+    <!-- WebGL 不可用提示 -->
+    <div v-if="webglError" class="overlay webgl-error">
+      <div class="card">
+        <h2 style="margin: 0 0 14px">⚠️ 3D 画面无法启动</h2>
+        <p style="margin: 0 0 10px; color: #ffd6d6">{{ webglError }}</p>
+        <p style="margin: 0; font-size: 13px; color: #b8d8f2; line-height: 1.8">
+          请用电脑上的 <b>Chrome</b> 或 <b>Edge</b> 浏览器打开本页面；
+          如果当前是在微信 / 豆包客户端内打开的，请把地址复制到独立浏览器中访问。
+        </p>
+      </div>
+    </div>
+
+    <!-- ==================== 开始界面 ==================== -->
+    <transition name="fade">
+      <div v-if="phase === 'menu'" class="overlay start-screen">
+        <StartScene @start="startGame" />
+      </div>
+    </transition>
+
+    <!-- ==================== HUD ==================== -->
+    <div class="hud">
+      <div class="hud-left">
+        <button
+          class="shop-btn"
+          :class="{ far: !nearShopTip }"
+          @click="toggleShop"
+          :title="nearShopTip ? '渔具商店（购买/升级道具）' : '渔具商店（远处只能查看价目，购买需靠近摊位）'"
+        >⚒️ 商店</button>
+        <div class="stat gold">
+          💰 {{ state.gold }} <span class="stat-label">金币</span>
+          <transition name="pop">
+            <span v-if="damageFlash" class="damage-float">-{{ damageFlash }}</span>
+          </transition>
+        </div>
+        <div class="stat">🐟 {{ state.fishCount }} <span class="stat-label">渔获</span></div>
+        <div class="equip-row">
+          <span class="equip-chip on">{{ toolIcon(state.activeTool) }} {{ currentTool.name }}</span>
+          <span class="equip-chip on">范围 {{ currentTool.radius.toFixed(1) }}m</span>
+          <span class="equip-chip" :class="{ on: hasBait }">饵 {{ hasBait ? '已解锁' : '未解锁' }}</span>
+        </div>
+      </div>
+      <div class="hud-right">
+        <div class="op-hint">WASD 航行 · Shift 加速 · 空格捕鱼 · 右键转视角 · Z 鱼饵 · 1~6 换渔具 · Tab 岛上进商店/切视角 · Esc 暂停</div>
+        <div v-if="baitActive" class="cooldown bait">🍤 鱼饵剩余 {{ Math.ceil(baitTimeLeft) }}s</div>
+      </div>
+    </div>
+
+    <!-- ==================== 左侧「工具」按钮 + 渔具切换 ==================== -->
+    <div v-if="phase === 'playing'" class="tool-dock">
+      <div class="dock-col">
+        <button
+          class="tool-btn"
+          :class="{ active: toolsOpen }"
+          title="我的渔具（点击切换）"
+          @click="toolsOpen = !toolsOpen"
+        >
+          <span class="icon">{{ toolIcon(state.activeTool) }}</span>
+          <span class="txt">工具</span>
+        </button>
+
+        <!-- 时光胶囊拼图进度（工具正下方） -->
+        <button
+          class="tool-btn puzzle-dock"
+          :class="{ ready: state.capsule, full: state.fragments >= FRAG_TOTAL }"
+          title="时光胶囊拼图（升级渔具收集碎片）"
+          @click="openPuzzleView"
+        >
+          <span class="icon">🧩</span>
+          <span class="txt">胶囊</span>
+          <span class="puzzle-badge">{{ capsuleProgress }}</span>
+        </button>
+      </div>
+
+      <transition name="slide">
+        <div v-if="toolsOpen" class="tool-panel">
+          <h4>我的渔具</h4>
+          <button
+            v-for="t in TOOL_LEVELS"
+            :key="t.level"
+            class="tool-item"
+            :class="{ on: t.level === state.activeTool, locked: t.level > state.toolLevel }"
+            :disabled="t.level > state.toolLevel"
+            @click="selectTool(t.level)"
+          >
+            <span class="ti-icon">{{ toolIcon(t.level) }}</span>
+            <span class="ti-name">{{ t.name }}</span>
+            <span class="ti-meta">
+              {{ t.level > state.toolLevel ? '未解锁' : `范围 ${t.radius.toFixed(1)}m` }}
+            </span>
+          </button>
+          <div class="tool-tip">点击即可随时更换手上的渔具</div>
+        </div>
+      </transition>
+
+    </div>
+
+    <!-- ==================== 时光胶囊：拼图弹窗 ==================== -->
+    <transition name="fade">
+      <div v-if="puzzleOpen" class="overlay puzzle-overlay">
+        <div class="puzzle-card" :class="{ complete: state.capsule }">
+          <div class="puzzle-head">
+            <h2>时光胶囊</h2>
+            <p class="puzzle-sub">
+              {{ state.capsule ? '五枚碎片已拼合 —— 一整颗时光胶囊' : '每升级一次渔具，点亮一枚时光胶囊碎片' }}
+            </p>
+          </div>
+
+          <CapsulePuzzle
+            :collected="Math.min(state.fragments, FRAG_TOTAL)"
+            :total="FRAG_TOTAL"
+            :highlight="puzzleHighlight"
+            :glow="state.capsule"
+            :width="152"
+          />
+
+          <div class="puzzle-list">
+            <div
+              v-for="t in TOOL_LEVELS.slice(1)"
+              :key="t.level"
+              class="pl-item"
+              :class="{ on: state.toolLevel >= t.level }"
+            >
+              <span class="pl-ico">{{ toolIcon(t.level) }}</span>
+              <span class="pl-name">{{ t.name }}</span>
+              <span class="pl-state">{{ state.toolLevel >= t.level ? '已点亮' : '待升级' }}</span>
+            </div>
+          </div>
+
+          <button class="btn-primary puzzle-close" @click="closePuzzle">
+            {{ state.capsule ? '开启时光胶囊' : '关 闭' }}
+          </button>
+        </div>
+      </div>
+    </transition>
+
+    <!-- ==================== 时光胶囊：获得动画 ==================== -->
+    <transition name="fade">
+      <div v-if="capsuleCinema" class="overlay capsule-cinema">
+        <div class="cine-rays"></div>
+        <div class="cine-rings">
+          <span v-for="n in 3" :key="n" class="cine-ring" :style="{ animationDelay: n * 0.5 + 's' }"></span>
+        </div>
+
+        <div class="cine-stage">
+          <CapsulePuzzle :collected="FRAG_TOTAL" :total="FRAG_TOTAL" :glow="true" :width="200" class="cine-capsule" />
+        </div>
+
+        <div class="cine-text">
+          <h1 v-if="cinemaStep >= 2" class="cine-title">恭喜你获得时光胶囊</h1>
+          <p v-if="cinemaStep >= 3" class="cine-line">获得了探索海洋未知领域的力量</p>
+          <div v-if="cinemaStep >= 4" class="cine-skill">
+            <span class="skill-ico">🧜‍♀️</span>
+            <span class="skill-name">人鱼技能</span>
+            <span class="skill-tag">已觉醒</span>
+          </div>
+        </div>
+
+        <button v-if="cinemaStep >= 4" class="btn-primary cine-btn" @click="closeCinema">继续</button>
+      </div>
+    </transition>
+
+    <!-- ==================== 神秘海域：未解锁提示 ==================== -->
+    <transition name="fade">
+      <div v-if="mysticLocked" class="mystic-locked">
+        <div class="ml-badge">!</div>
+        <div class="ml-text">
+          <b>未解锁此领域</b>
+          <span>请先获取时光胶囊</span>
+        </div>
+      </div>
+    </transition>
+
+    <!-- ==================== 神秘海域：开启确认 ==================== -->
+    <transition name="fade">
+      <div v-if="mysticDialog" class="overlay mystic-overlay">
+        <div class="mystic-card">
+          <div class="mc-glow"></div>
+          <div class="mc-head">
+            <div class="mc-ico">🌀</div>
+            <h2>神秘海域</h2>
+          </div>
+          <p class="mc-text">时光胶囊在你掌心发烫……<br />是否开启这片被迷雾封锁的海域？</p>
+          <div class="mc-actions">
+            <button class="btn-yes" @click="acceptMystic">是</button>
+            <button class="btn-no" @click="declineMystic">否</button>
+          </div>
+        </div>
+      </div>
+    </transition>
+
+    <!-- ==================== 驶入漩涡：转场 ==================== -->
+    <transition name="fade">
+      <div v-if="enteringMystic" class="overlay entering-fx">
+        <div class="ef-veil"></div>
+        <div class="ef-flash"></div>
+        <p class="ef-text">漩涡深处，是另一个世界……</p>
+      </div>
+    </transition>
+
+    <!-- ==================== 人鱼王国 ==================== -->
+    <transition name="fade">
+      <div v-if="mermaidRealm" class="overlay mermaid-realm">
+        <div class="mr-bubbles" aria-hidden="true">
+          <span v-for="n in 16" :key="n" class="mr-bubble" :style="mrBubbleStyle(n - 1)"></span>
+        </div>
+        <div class="mr-rays"></div>
+        <div class="mr-inner">
+          <div class="mr-crest">🧜‍♀️</div>
+          <h1 class="mr-title">人鱼王国</h1>
+          <div class="mr-sub">神秘海域 · 深蓝之下</div>
+          <p class="mr-note">你穿过了那道漩涡，海面上再也找不到你的船。<br />这里的一切，才刚刚开始……</p>
+          <button class="btn-primary" @click="leaveMermaid">返回海面</button>
+        </div>
+      </div>
+    </transition>
+
+    <!-- ==================== 昼夜指示器 ==================== -->
+    <div v-if="phase === 'playing'" class="day-hud" :class="dayInfo.stage">
+      <div class="day-icon">
+        <span v-if="dayInfo.stage === 'night'">🌙</span>
+        <span v-else-if="dayInfo.stage === 'dusk'">🌇</span>
+        <span v-else>☀️</span>
+      </div>
+      <div class="day-text">
+        <b>{{ stageLabel }}</b>
+      </div>
+    </div>
+
+    <!-- 距天黑 30 秒提示一次；15 秒时常驻倒计时 -->
+    <transition name="fade">
+      <div v-if="nightWarning && dayInfo.stage !== 'night'" class="night-warning">
+        <div class="nw-title">⏳ 距离天黑还有 {{ nightWarning === 15 ? nightCountdown : nightWarning }} 秒</div>
+        <div class="nw-sub">立刻回到「家」的院子里，否则金币会被海浪卷走一半</div>
+      </div>
+    </transition>
+
+    <!-- 海啸警报：红黑警报，比黑夜提示严重得多 -->
+    <transition name="fade">
+      <div v-if="tsunamiWarn && !gameOver && (tsunamiWarn !== 15 || tsunamiCountdown > 0)" class="tsunami-warning">
+        <div class="tw-stripes"></div>
+        <div class="tw-body">
+          <div class="tw-title">⚠️ 海啸警报 ⚠️</div>
+          <div class="tw-count">距离海啸登陆还有 <b>{{ tsunamiWarn === 15 ? tsunamiCountdown : tsunamiWarn }}</b> 秒</div>
+          <div class="tw-sub">巨浪将吞噬一切！立刻回到「家」的院子里躲避，否则会被卷入深海！</div>
+        </div>
+        <div class="tw-stripes flip"></div>
+      </div>
+    </transition>
+
+    <!-- 溺水遮罩：蓝色水幕 + 上浮气泡，随死亡动画出现 -->
+    <transition name="fade">
+      <div v-if="drowning && !gameOver" class="drown-overlay">
+        <span v-for="n in 12" :key="n" class="drown-bubble" :style="bubbleDrift(n)"></span>
+      </div>
+    </transition>
+
+    <!-- 归零惩罚 -->
+    <transition name="fade">
+      <div v-if="nightPenalty" class="night-penalty">
+        <div class="np-title">🌑 天黑了，你没有及时回家</div>
+        <div class="np-sub">金币被海浪卷走了一半（渔具保留）</div>
+      </div>
+    </transition>
+
+    <!-- ==================== 游戏结束（海啸死亡） ==================== -->
+    <transition name="fade">
+      <div v-if="gameOver" class="overlay gameover-screen">
+        <div class="go-wave w1"></div>
+        <div class="go-wave w2"></div>
+        <div class="go-inner">
+          <div class="go-icon">🌊</div>
+          <h1 class="go-title">游戏失败</h1>
+          <div class="go-sub">你被海啸卷入了深海……</div>
+          <div class="go-btns" :class="{ show: gameOverReady }">
+            <button class="btn-restart" @click="restart">🔄 重新开始</button>
+            <button class="btn-gohome" @click="backToMenu">🏠 返回主页</button>
+          </div>
+        </div>
+      </div>
+    </transition>
+
+    <!-- 捕获反馈：每捕到一条都弹一次，新的直接覆盖旧的（不堆叠） -->
+    <transition-group name="catchpop" tag="div" class="catch-feed">
+      <div
+        v-for="c in catchFeed"
+        :key="c.id"
+        class="catch-feedback"
+        :class="`tier-${c.size}`"
+      >
+        <span class="cf-badge">{{ ['', '小鱼', '中鱼', '大鱼', '巨物'][c.size] || '海货' }}</span>
+        捕获 <b>{{ c.name }}</b>
+        <span class="cf-gold">+{{ c.gold }}</span>
+      </div>
+    </transition-group>
+
+    <!-- 顶部提示 -->
+    <transition name="fade">
+      <div v-if="toast" class="toast" :class="toastType">{{ toast }}</div>
+    </transition>
+
+    <!-- ==================== 获得渔具（升级演出） ==================== -->
+    <transition name="toolget">
+      <div v-if="toolGained" class="tool-get" @click="dismissToolGain">
+        <div class="tg-rays" aria-hidden="true"></div>
+        <div class="tg-card">
+          <div class="tg-label">获得渔具</div>
+          <div class="tg-icon">{{ toolGained.icon }}</div>
+          <div class="tg-name">{{ toolGained.name }}</div>
+          <div class="tg-detail">
+            <span class="tg-tag">Lv.{{ toolGained.level }}</span>
+            <span>抛竿范围 {{ toolGained.radius }}m</span>
+            <span v-if="toolGained.radius > toolGained.prevRadius" class="tg-up">
+              +{{ (toolGained.radius - toolGained.prevRadius).toFixed(1) }}
+            </span>
+            <span>每次 {{ toolGained.maxCatch }} 条</span>
+          </div>
+          <div class="tg-next">时光胶囊碎片 · 即将显现</div>
+        </div>
+        <div class="tg-shine" aria-hidden="true"></div>
+      </div>
+    </transition>
+
+    <!-- ==================== 商店（单线升级路线） ==================== -->
+    <transition name="fade">
+      <div v-if="shopOpen" class="overlay shop-screen">
+        <div class="card shop-card">
+          <div class="shop-head">
+            <h2>渔具商店</h2>
+            <span class="shop-gold">💰 {{ state.gold }} 金币</span>
+            <button class="btn-close" @click="toggleShop">✕</button>
+          </div>
+
+          <!-- 远处打开：只能看，不能买 -->
+          <div v-if="!nearShopTip" class="shop-far-tip">
+            🚫 你不在渔具摊旁边 —— 这里只能查看价目。走到岛上摊位跟前（按 Tab 打开）才能购买 / 升级。
+          </div>
+
+          <!-- 升级路线图 -->
+          <div class="roadmap">
+            <div
+              v-for="(lv, i) in TOOL_LEVELS"
+              :key="lv.level"
+              class="road-node"
+              :class="{ cur: i === state.toolLevel, done: i < state.toolLevel }"
+            >
+              <div class="road-icon">{{ ['✋', '🎣', '🍤', '🪝', '🕸️', '👑'][i] }}</div>
+              <div class="road-name">Lv.{{ i }} {{ lv.name }}</div>
+              <div class="road-detail">
+                范围 {{ lv.radius }}m · {{ lv.maxCatch }} 条/次
+              </div>
+            </div>
+          </div>
+
+          <!-- 当前工具与下一级 -->
+          <div class="shop-current">
+            <div class="cur-card">
+              <div class="cur-title">当前渔具</div>
+              <div class="cur-name">{{ toolInfo.name }}</div>
+              <div class="cur-desc">
+                捕捉半径 <b>{{ toolInfo.radius.toFixed(1) }}m</b> · 一次 <b>{{ toolInfo.maxCatch }}</b> 条
+                <span v-if="toolInfo.bait"> · 可撒鱼饵</span>
+              </div>
+            </div>
+            <div v-if="toolNext" class="next-card">
+              <div class="cur-title">下一级</div>
+              <div class="cur-name next-name">{{ toolNext.name }}</div>
+              <div class="cur-desc">
+                半径 <b>{{ toolNext.radius.toFixed(1) }}m</b> · {{ toolNext.maxCatch }} 条/次
+                <span v-if="toolNext.level === 3"> · 抛竿更远（{{ toolNext.radius }}m）</span>
+                <span v-if="toolNext.bait"> · 解锁鱼饵</span>
+              </div>
+              <button
+                class="btn-buy"
+                :disabled="state.gold < toolNext.cost || !nearShopTip"
+                @click="buyUpgrade"
+              >
+                {{ nearShopTip ? `升级 ${toolNext.cost} 金币` : '需靠近商店购买' }}
+              </button>
+            </div>
+            <div v-else class="next-card max-card">
+              <div class="cur-title">已满级</div>
+              <div class="cur-name next-name">👑 黄金渔网</div>
+              <div class="cur-desc">你就是这片海最靓的渔夫！</div>
+            </div>
+          </div>
+
+          <p class="shop-tip">
+            提示：Lv0 徒手抓小鱼攒钱 → Lv1 鱼竿范围变大 → Lv2 鱼饵吸引鱼群 → Lv3 高级鱼竿抛得更远 → Lv4 渔网一次捕 5 条 → Lv5 黄金渔网捕 8 条。稀有鱼（鲨鱼、黄金鱼）价值最高！
+          </p>
+        </div>
+      </div>
+    </transition>
+
+    <!-- 靠近岛上商店提示 -->
+    <transition name="fade">
+      <div v-if="nearShopTip && phase === 'playing' && !shopOpen" class="shop-near-tip">
+        按 <b>Tab</b> 进入商店 · 购买 / 升级渔具
+      </div>
+    </transition>
+
+    <!-- ==================== 暂停 ==================== -->
+    <transition name="fade">
+      <div v-if="phase === 'paused'" class="overlay pause-screen">
+        <div class="card">
+          <h2>游戏暂停</h2>
+          <button class="btn-primary" @click="togglePause">继续游戏</button>
+          <button class="btn-secondary" @click="backToMenu">返回开始界面</button>
+          <button class="btn-secondary" @click="restart">重新开始</button>
+        </div>
+      </div>
+    </transition>
+
+  </div>
+</template>
+
+<style scoped>
+.game-root {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  font-family: 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  user-select: none;
+}
+.gl-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: crosshair;
+}
+
+/* ---------- 通用遮罩与卡片 ---------- */
+.overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(6, 26, 52, 0.4);
+  backdrop-filter: blur(3px);
+  z-index: 20;
+}
+.card {
+  background: linear-gradient(160deg, rgba(12, 46, 88, 0.94), rgba(6, 26, 52, 0.94));
+  border: 1px solid rgba(140, 205, 255, 0.35);
+  border-radius: 18px;
+  padding: 30px 38px;
+  color: #eaf6ff;
+  text-align: center;
+  box-shadow: 0 18px 60px rgba(0, 20, 50, 0.55);
+  max-width: 600px;
+}
+
+/* ---------- 按钮（通用） ---------- */
+.btn-primary {
+  padding: 13px 42px;
+  font-size: 18px;
+  letter-spacing: 6px;
+  color: #06283f;
+  background: linear-gradient(180deg, #a8e8ff, #3ea8f2);
+  border: 2px solid rgba(255, 255, 255, 0.55);
+  border-radius: 40px;
+  cursor: pointer;
+  font-weight: 800;
+  box-shadow: 0 8px 32px rgba(60, 170, 255, 0.55), inset 0 2px 6px rgba(255, 255, 255, 0.6);
+  transition: transform 0.16s, box-shadow 0.16s;
+}
+.btn-primary:hover {
+  transform: translateY(-3px) scale(1.03);
+  box-shadow: 0 14px 40px rgba(60, 170, 255, 0.75), inset 0 2px 6px rgba(255, 255, 255, 0.7);
+}
+.key {
+  display: inline-block;
+  min-width: 46px;
+  padding: 1px 8px;
+  border-radius: 6px;
+  background: rgba(120, 200, 255, 0.16);
+  border: 1px solid rgba(140, 205, 255, 0.45);
+  color: #bce6ff;
+  font-size: 12px;
+  text-align: center;
+  font-weight: 600;
+}
+
+/* ---------- 按钮（通用） ---------- */
+.btn-secondary {
+  margin-top: 14px;
+  width: 100%;
+  padding: 11px;
+  font-size: 15px;
+  color: #cfe8fa;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(140, 205, 255, 0.35);
+  border-radius: 24px;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.btn-secondary:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+/* ---------- HUD ---------- */
+.hud {
+  position: absolute;
+  top: 14px;
+  left: 16px;
+  right: 16px;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  pointer-events: none;
+  z-index: 10;
+}
+.hud-left {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: auto;
+}
+.shop-btn {
+  width: fit-content;
+  padding: 8px 18px;
+  background: linear-gradient(180deg, #ffd43b, #f59f00);
+  border: 2px solid rgba(255, 255, 255, 0.6);
+  border-radius: 22px;
+  color: #3a2a00;
+  font-size: 15px;
+  font-weight: 800;
+  cursor: pointer;
+  box-shadow: 0 4px 16px rgba(255, 190, 40, 0.5);
+  transition: transform 0.15s, box-shadow 0.15s;
+}
+.shop-btn:hover {
+  transform: translateY(-2px) scale(1.04);
+  box-shadow: 0 8px 24px rgba(255, 190, 40, 0.7);
+}
+/* 离商店太远：按钮亮着（可以点开看价目），但颜色收一点，
+ * 提示「远处只能看、不能买」。别做成 not-allowed —— 它确实能点。 */
+.shop-btn.far {
+  background: linear-gradient(180deg, #ffe9a3, #f0c260);
+  border-color: rgba(255, 255, 255, 0.45);
+  box-shadow: 0 4px 12px rgba(255, 190, 40, 0.28);
+}
+.shop-btn.far:hover {
+  transform: translateY(-1px) scale(1.02);
+  box-shadow: 0 6px 18px rgba(255, 190, 40, 0.45);
+}
+/* 商店面板顶部：不在摊位旁时的提示条 */
+.shop-far-tip {
+  margin: 2px 0 12px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(255, 96, 84, 0.14);
+  border: 1px solid rgba(255, 130, 110, 0.42);
+  color: #ffd9d3;
+  font-size: 13.5px;
+  line-height: 1.5;
+  text-align: left;
+}
+.stat {
+  width: fit-content;
+  padding: 6px 14px;
+  background: rgba(8, 34, 64, 0.72);
+  border: 1px solid rgba(140, 205, 255, 0.28);
+  border-radius: 20px;
+  color: #fff;
+  font-size: 16px;
+  font-weight: 700;
+  backdrop-filter: blur(4px);
+}
+.stat.gold {
+  background: rgba(90, 58, 8, 0.6);
+  border-color: rgba(255, 200, 90, 0.45);
+}
+.stat-label {
+  font-size: 11px;
+  font-weight: 400;
+  color: #bfe0f8;
+  margin-left: 2px;
+}
+.equip-row {
+  display: flex;
+  gap: 6px;
+}
+.equip-chip {
+  padding: 3px 10px;
+  font-size: 12px;
+  border-radius: 14px;
+  background: rgba(8, 34, 64, 0.66);
+  border: 1px solid rgba(140, 205, 255, 0.25);
+  color: #9dc4e2;
+}
+.equip-chip.on {
+  color: #ffe08a;
+  border-color: rgba(255, 200, 90, 0.5);
+  background: rgba(80, 50, 6, 0.55);
+}
+.hud-right {
+  text-align: right;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-end;
+}
+.op-hint {
+  font-size: 12px;
+  color: #cfe8fa;
+  background: rgba(8, 34, 64, 0.55);
+  border-radius: 14px;
+  padding: 5px 12px;
+  backdrop-filter: blur(4px);
+}
+.cooldown {
+  font-size: 12px;
+  color: #ffd8a8;
+  background: rgba(80, 40, 4, 0.6);
+  border-radius: 14px;
+  padding: 4px 12px;
+}
+.cooldown.bait {
+  color: #b5f3c0;
+  background: rgba(16, 70, 40, 0.6);
+}
+
+/* ---------- 左侧「工具」按钮与渔具面板 ---------- */
+.tool-dock {
+  position: absolute;
+  left: 16px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  z-index: 12;
+  pointer-events: none;
+}
+.tool-btn {
+  pointer-events: auto;
+  width: 66px;
+  padding: 11px 6px 9px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  background: linear-gradient(180deg, rgba(20, 70, 118, 0.94), rgba(8, 32, 60, 0.94));
+  border: 2px solid rgba(140, 205, 255, 0.5);
+  border-radius: 18px;
+  color: #eaf6ff;
+  cursor: pointer;
+  box-shadow: 0 6px 22px rgba(0, 20, 50, 0.45);
+  transition: transform 0.15s, border-color 0.15s, box-shadow 0.15s;
+}
+.tool-btn:hover {
+  transform: translateY(-2px) scale(1.05);
+  border-color: rgba(255, 210, 110, 0.85);
+  box-shadow: 0 10px 28px rgba(0, 30, 70, 0.6);
+}
+.tool-btn.active {
+  border-color: #ffd43b;
+  box-shadow: 0 0 22px rgba(255, 200, 80, 0.55);
+}
+.tool-btn .icon {
+  font-size: 27px;
+  line-height: 1;
+  filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.45));
+}
+.tool-btn .txt {
+  font-size: 12px;
+  letter-spacing: 3px;
+  font-weight: 800;
+  color: #cfe8fa;
+}
+.tool-panel {
+  pointer-events: auto;
+  width: 208px;
+  padding: 10px 10px 8px;
+  background: rgba(8, 32, 60, 0.95);
+  border: 1px solid rgba(140, 205, 255, 0.38);
+  border-radius: 16px;
+  backdrop-filter: blur(6px);
+  box-shadow: 0 14px 40px rgba(0, 20, 50, 0.6);
+}
+.tool-panel h4 {
+  margin: 0 0 8px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 4px;
+  color: #9cc4e2;
+  text-align: center;
+}
+.tool-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  margin-bottom: 5px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid transparent;
+  border-radius: 11px;
+  color: #dff0ff;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.14s, border-color 0.14s, transform 0.14s;
+}
+.tool-item:hover:not(.locked) {
+  background: rgba(255, 255, 255, 0.13);
+  transform: translateX(2px);
+}
+.tool-item.on {
+  background: rgba(96, 64, 8, 0.62);
+  border-color: rgba(255, 210, 110, 0.75);
+}
+.tool-item.locked {
+  opacity: 0.32;
+  cursor: not-allowed;
+}
+.tool-item .ti-icon {
+  font-size: 19px;
+  line-height: 1;
+}
+.tool-item .ti-name {
+  font-size: 13px;
+  font-weight: 700;
+}
+.tool-item .ti-meta {
+  margin-left: auto;
+  font-size: 10px;
+  color: #9cc4e2;
+}
+.tool-tip {
+  margin-top: 6px;
+  font-size: 10px;
+  line-height: 1.6;
+  color: #8fb6d4;
+  text-align: center;
+}
+.slide-enter-active,
+.slide-leave-active {
+  transition: opacity 0.2s, transform 0.2s;
+}
+.slide-enter-from,
+.slide-leave-to {
+  opacity: 0;
+  transform: translateX(-14px);
+}
+.damage-float {
+  margin-left: 6px;
+  font-size: 14px;
+  font-weight: 900;
+  color: #ff6b6b;
+  text-shadow: 0 0 10px rgba(255, 60, 60, 0.8);
+}
+
+/* ---------- 捕获反馈 ---------- */
+/* 捕获反馈：每条鱼一条，从下往上堆叠（撒网一次捕多条时全部可见） */
+.catch-feed {
+  position: absolute;
+  top: 15%;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  z-index: 15;
+  pointer-events: none;
+}
+.catch-feedback {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 18px;
+  background: rgba(6, 40, 60, 0.86);
+  border: 1px solid rgba(140, 225, 255, 0.5);
+  border-radius: 30px;
+  color: #eaf9ff;
+  font-size: 16px;
+  box-shadow: 0 8px 26px rgba(0, 40, 80, 0.45);
+  white-space: nowrap;
+  backdrop-filter: blur(2px);
+}
+.catch-feedback b {
+  color: #ffe08a;
+}
+.cf-badge {
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 20px;
+  background: rgba(140, 225, 255, 0.16);
+  color: #a9e4ff;
+  letter-spacing: 0.06em;
+}
+.cf-gold {
+  color: #ffd24a;
+  font-weight: 700;
+}
+/* 越大越贵：巨物的提示带金色光边 */
+.catch-feedback.tier-2 {
+  border-color: rgba(150, 240, 200, 0.55);
+}
+.catch-feedback.tier-2 .cf-badge {
+  background: rgba(120, 240, 190, 0.16);
+  color: #9df3c6;
+}
+.catch-feedback.tier-3 {
+  border-color: rgba(190, 165, 255, 0.6);
+  box-shadow: 0 8px 26px rgba(80, 40, 160, 0.45);
+}
+.catch-feedback.tier-3 .cf-badge {
+  background: rgba(180, 150, 255, 0.18);
+  color: #d3c2ff;
+}
+.catch-feedback.tier-4 {
+  border-color: rgba(255, 214, 110, 0.8);
+  box-shadow: 0 8px 30px rgba(180, 120, 10, 0.55), 0 0 22px rgba(255, 200, 80, 0.35);
+}
+.catch-feedback.tier-4 .cf-badge {
+  background: rgba(255, 208, 90, 0.2);
+  color: #ffe08a;
+}
+.catchpop-enter-active {
+  transition: all 0.26s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.catchpop-leave-active {
+  transition: all 0.34s ease;
+  position: absolute;
+}
+.catchpop-enter-from {
+  opacity: 0;
+  transform: translateY(14px) scale(0.82);
+}
+.catchpop-leave-to {
+  opacity: 0;
+  transform: translateY(-10px) scale(0.94);
+}
+.catchpop-move {
+  transition: transform 0.24s ease;
+}
+
+/* ---------- 昼夜指示器 ---------- */
+.day-hud {
+  position: absolute;
+  top: 16px;
+  right: 18px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px 8px 10px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(120, 170, 200, 0.35);
+  box-shadow: 0 6px 18px rgba(20, 60, 90, 0.16);
+  backdrop-filter: blur(8px);
+  pointer-events: none;
+  z-index: 30;
+  transition: background 0.6s, border-color 0.6s;
+}
+.day-hud.dusk {
+  background: rgba(255, 226, 196, 0.82);
+  border-color: rgba(255, 150, 80, 0.45);
+}
+.day-hud.night {
+  background: rgba(26, 38, 68, 0.78);
+  border-color: rgba(120, 160, 240, 0.4);
+}
+.day-hud.night .day-text b { color: #dce8ff; }
+.day-icon { font-size: 22px; line-height: 1; filter: drop-shadow(0 2px 4px rgba(0,0,0,0.15)); }
+.day-text { display: flex; flex-direction: column; line-height: 1.15; }
+.day-text b { font-size: 14px; color: #16405c; letter-spacing: 0.5px; }
+.day-text em {
+  font-style: normal;
+  font-size: 11px;
+  color: #c85a1c;
+  font-weight: 700;
+}
+
+/* ---------- 天黑警告 ---------- */
+.night-warning {
+  position: absolute;
+  top: 84px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 12px 26px;
+  border-radius: 16px;
+  background: linear-gradient(180deg, rgba(255, 138, 76, 0.96), rgba(214, 74, 40, 0.96));
+  color: #fff;
+  text-align: center;
+  box-shadow: 0 10px 30px rgba(180, 60, 20, 0.35);
+  animation: nwPulse 1.15s ease-in-out infinite;
+  z-index: 32;
+  pointer-events: none;
+}
+.nw-title { font-size: 18px; font-weight: 800; letter-spacing: 1px; }
+.nw-sub { font-size: 12px; opacity: 0.92; margin-top: 3px; }
+@keyframes nwPulse {
+  0%, 100% { transform: translateX(-50%) scale(1); }
+  50% { transform: translateX(-50%) scale(1.035); }
+}
+
+/* ---------- 海啸警报（比黑夜提示严重：红黑 + 警报条纹 + 剧烈脉动） ---------- */
+.tsunami-warning {
+  position: absolute;
+  top: 84px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: stretch;
+  border-radius: 14px;
+  overflow: hidden;
+  box-shadow: 0 0 0 3px rgba(255, 60, 40, 0.55), 0 14px 44px rgba(120, 10, 0, 0.55);
+  animation: twAlarm 0.72s ease-in-out infinite;
+  z-index: 33;
+  pointer-events: none;
+}
+.tw-stripes {
+  width: 18px;
+  background: repeating-linear-gradient(45deg, #ffd23e 0 10px, #191919 10px 20px);
+}
+.tw-stripes.flip { background: repeating-linear-gradient(-45deg, #ffd23e 0 10px, #191919 10px 20px); }
+.tw-body {
+  padding: 12px 30px;
+  text-align: center;
+  color: #fff;
+  background: linear-gradient(180deg, rgba(122, 10, 6, 0.97), rgba(52, 4, 2, 0.97));
+}
+.tw-title {
+  font-size: 21px;
+  font-weight: 900;
+  letter-spacing: 5px;
+  color: #ffe08a;
+  text-shadow: 0 0 14px rgba(255, 80, 40, 0.9);
+}
+.tw-count { margin-top: 4px; font-size: 15px; font-weight: 700; }
+.tw-count b {
+  display: inline-block;
+  min-width: 44px;
+  padding: 0 10px;
+  margin: 0 4px;
+  border-radius: 8px;
+  background: #ff3b2f;
+  font-size: 19px;
+  font-family: 'Consolas', monospace;
+  box-shadow: 0 0 12px rgba(255, 60, 40, 0.8);
+}
+.tw-sub { margin-top: 4px; font-size: 12px; opacity: 0.94; }
+@keyframes twAlarm {
+  0%, 100% { transform: translateX(-50%) scale(1); filter: brightness(1); }
+  50% { transform: translateX(-50%) scale(1.05); filter: brightness(1.25); }
+}
+
+/* ---------- 溺水遮罩 ---------- */
+.drown-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 55;
+  pointer-events: none;
+  background: radial-gradient(120% 100% at 50% 45%, rgba(30, 110, 160, 0.30), rgba(6, 40, 70, 0.62));
+  animation: drownSink 3.6s ease-in forwards;
+}
+@keyframes drownSink {
+  0% { opacity: 0; backdrop-filter: blur(0px); }
+  35% { opacity: 0.7; }
+  100% { opacity: 0.95; backdrop-filter: blur(2.5px); }
+}
+.drown-bubble {
+  position: absolute;
+  bottom: -26px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(230, 248, 255, 0.75);
+  background: radial-gradient(circle at 32% 30%, rgba(255,255,255,0.5), rgba(180, 225, 250, 0.12));
+  animation: bubbleUp linear infinite;
+}
+@keyframes bubbleUp {
+  0% { transform: translateY(0) scale(0.7); opacity: 0; }
+  12% { opacity: 0.85; }
+  100% { transform: translateY(-88vh) scale(1.25); opacity: 0; }
+}
+
+/* ---------- 游戏结束（海啸死亡） ---------- */
+.gameover-screen {
+  background: radial-gradient(120% 90% at 50% 10%, rgba(20, 60, 90, 0.92), rgba(2, 8, 16, 0.98));
+  z-index: 60;
+  overflow: hidden;
+}
+/* 两层掠过的巨浪 */
+.go-wave {
+  position: absolute;
+  left: -30%;
+  width: 160%;
+  height: 46%;
+  border-radius: 46% 54% 0 0 / 100% 88% 0 0;
+  opacity: 0.5;
+  animation: goWave 3.6s ease-in-out infinite;
+}
+.go-wave.w1 {
+  bottom: -6%;
+  background: linear-gradient(180deg, rgba(90, 170, 210, 0.65), rgba(16, 60, 92, 0.9));
+  animation-delay: 0s;
+}
+.go-wave.w2 {
+  bottom: -14%;
+  height: 40%;
+  background: linear-gradient(180deg, rgba(140, 210, 235, 0.5), rgba(24, 78, 112, 0.85));
+  animation-delay: 0.9s;
+  opacity: 0.42;
+}
+@keyframes goWave {
+  0%, 100% { transform: translateY(16px) rotate(-1.2deg); }
+  50% { transform: translateY(-14px) rotate(1.2deg); }
+}
+.go-inner {
+  position: relative;
+  text-align: center;
+  color: #eaf4ff;
+  animation: goSlam 0.9s cubic-bezier(0.2, 1.4, 0.4, 1) both;
+}
+@keyframes goSlam {
+  0% { transform: scale(2.4); opacity: 0; filter: blur(14px); }
+  60% { transform: scale(0.96); opacity: 1; filter: blur(0); }
+  100% { transform: scale(1); }
+}
+.go-icon { font-size: 74px; filter: drop-shadow(0 6px 24px rgba(80, 180, 255, 0.6)); }
+.go-title {
+  margin: 6px 0 4px;
+  font-size: 64px;
+  font-weight: 900;
+  letter-spacing: 14px;
+  text-indent: 14px;
+  color: #ffe3e3;
+  text-shadow: 0 0 30px rgba(255, 60, 40, 0.85), 0 4px 0 rgba(120, 10, 0, 0.6);
+}
+.go-sub { font-size: 16px; opacity: 0.85; letter-spacing: 2px; }
+.go-btns {
+  margin-top: 30px;
+  display: flex;
+  gap: 18px;
+  justify-content: center;
+  opacity: 0;
+  transform: translateY(16px);
+  transition: opacity 0.6s ease, transform 0.6s ease;
+  pointer-events: none;
+}
+.go-btns.show { opacity: 1; transform: translateY(0); pointer-events: auto; }
+.btn-restart, .btn-gohome {
+  padding: 13px 34px;
+  border: none;
+  border-radius: 999px;
+  font-size: 17px;
+  font-weight: 800;
+  letter-spacing: 2px;
+  cursor: pointer;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+.btn-restart {
+  background: linear-gradient(180deg, #ff8a5c, #e5484d);
+  color: #fff;
+  box-shadow: 0 8px 26px rgba(229, 72, 77, 0.45);
+}
+.btn-gohome {
+  background: linear-gradient(180deg, #3b82c4, #235a8c);
+  color: #fff;
+  box-shadow: 0 8px 26px rgba(35, 90, 140, 0.45);
+}
+.btn-restart:hover, .btn-gohome:hover { transform: translateY(-2px) scale(1.04); }
+
+/* ---------- 归零惩罚 ---------- */
+.night-penalty {
+  position: absolute;
+  top: 44%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  padding: 22px 40px;
+  border-radius: 20px;
+  background: linear-gradient(180deg, rgba(28, 22, 44, 0.94), rgba(12, 10, 24, 0.94));
+  border: 1px solid rgba(255, 120, 120, 0.35);
+  color: #fff;
+  text-align: center;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+  z-index: 33;
+  pointer-events: none;
+}
+.np-title { font-size: 20px; font-weight: 800; letter-spacing: 1px; }
+.np-sub { margin-top: 6px; font-size: 13px; color: #ffb4b4; }
+
+/* ---------- 提示条 ---------- */
+.toast {
+  position: absolute;
+  bottom: 14%;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 8px 22px;
+  border-radius: 22px;
+  background: rgba(10, 40, 70, 0.88);
+  border: 1px solid rgba(140, 205, 255, 0.4);
+  color: #dff0ff;
+  font-size: 14px;
+  z-index: 30;
+}
+.toast.success {
+  border-color: rgba(120, 235, 160, 0.55);
+  color: #d2ffd9;
+}
+.toast.error {
+  border-color: rgba(255, 130, 130, 0.55);
+  color: #ffd6d6;
+}
+.toast.danger {
+  background: rgba(140, 20, 24, 0.92);
+  border-color: rgba(255, 90, 90, 0.8);
+  color: #fff;
+  font-size: 16px;
+  font-weight: 700;
+  box-shadow: 0 0 26px rgba(255, 60, 60, 0.55);
+}
+
+/* ---------- 获得渔具演出 ---------- */
+.tool-get {
+  position: fixed;
+  inset: 0;
+  z-index: 88;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  background: radial-gradient(circle at 50% 46%, rgba(6, 40, 80, 0.45), rgba(2, 12, 28, 0.78));
+  backdrop-filter: blur(2px);
+}
+.tg-card {
+  position: relative;
+  z-index: 2;
+  min-width: 340px;
+  padding: 26px 44px 24px;
+  text-align: center;
+  border-radius: 26px;
+  background: linear-gradient(180deg, rgba(18, 62, 106, 0.96), rgba(8, 30, 58, 0.98));
+  border: 2px solid rgba(120, 216, 255, 0.5);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.06) inset,
+    0 24px 70px rgba(0, 20, 50, 0.75),
+    0 0 70px rgba(70, 180, 255, 0.35);
+  animation: tgCardIn 0.62s cubic-bezier(0.2, 1.35, 0.4, 1) both;
+}
+@keyframes tgCardIn {
+  0% { opacity: 0; transform: scale(0.66) translateY(26px); }
+  70% { opacity: 1; transform: scale(1.04) translateY(0); }
+  100% { opacity: 1; transform: scale(1) translateY(0); }
+}
+.tg-label {
+  font-size: 13px;
+  letter-spacing: 8px;
+  color: #7fd8ff;
+  text-transform: uppercase;
+  margin-bottom: 10px;
+  text-shadow: 0 0 14px rgba(90, 200, 255, 0.8);
+}
+.tg-icon {
+  font-size: 66px;
+  line-height: 1;
+  margin-bottom: 6px;
+  filter: drop-shadow(0 8px 18px rgba(0, 30, 70, 0.8));
+  animation: tgIconPop 0.9s ease-out both;
+}
+@keyframes tgIconPop {
+  0% { transform: scale(0.2) rotate(-24deg); opacity: 0; }
+  60% { transform: scale(1.22) rotate(6deg); }
+  100% { transform: scale(1) rotate(0deg); opacity: 1; }
+}
+.tg-name {
+  font-size: 34px;
+  font-weight: 900;
+  letter-spacing: 4px;
+  background: linear-gradient(180deg, #ffffff 12%, #ffe9a8 52%, #ffb85c 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 3px 0 rgba(6, 34, 64, 0.85)) drop-shadow(0 8px 20px rgba(0, 20, 50, 0.6));
+}
+.tg-detail {
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  font-size: 13px;
+  color: #b6d9f4;
+}
+.tg-tag {
+  padding: 2px 10px;
+  border-radius: 20px;
+  background: rgba(90, 190, 255, 0.16);
+  border: 1px solid rgba(120, 210, 255, 0.45);
+  color: #8fdcff;
+  font-weight: 700;
+}
+.tg-up {
+  color: #7df0a8;
+  font-weight: 800;
+}
+.tg-next {
+  margin-top: 16px;
+  font-size: 12px;
+  letter-spacing: 2px;
+  color: #6f9ec4;
+  animation: tgNextPulse 1.6s ease-in-out infinite;
+}
+@keyframes tgNextPulse {
+  0%, 100% { opacity: 0.5; }
+  50% { opacity: 1; }
+}
+/* 背后的放射光 */
+.tg-rays {
+  position: absolute;
+  width: 720px;
+  height: 720px;
+  background: repeating-conic-gradient(
+    from 0deg,
+    rgba(120, 210, 255, 0.16) 0deg 9deg,
+    transparent 9deg 22deg
+  );
+  mask-image: radial-gradient(circle, #000 18%, transparent 68%);
+  -webkit-mask-image: radial-gradient(circle, #000 18%, transparent 68%);
+  animation: tgRays 9s linear infinite;
+}
+@keyframes tgRays {
+  to { transform: rotate(360deg); }
+}
+/* 掠过的高光 */
+.tg-shine {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(105deg, transparent 42%, rgba(255, 255, 255, 0.22) 50%, transparent 58%);
+  background-size: 260% 100%;
+  animation: tgShine 1.1s ease-out 0.28s both;
+  pointer-events: none;
+}
+@keyframes tgShine {
+  0% { background-position: 160% 0; }
+  100% { background-position: -60% 0; }
+}
+.toolget-enter-active,
+.toolget-leave-active {
+  transition: opacity 0.3s ease;
+}
+.toolget-enter-from,
+.toolget-leave-to {
+  opacity: 0;
+}
+
+.shake {
+  animation: shakeAnim 0.55s ease;
+}
+@keyframes shakeAnim {
+  0%, 100% { transform: translate(0, 0); }
+  12% { transform: translate(-12px, 4px); }
+  28% { transform: translate(10px, -6px); }
+  44% { transform: translate(-8px, 4px); }
+  60% { transform: translate(7px, -3px); }
+  78% { transform: translate(-4px, 2px); }
+}
+
+/* ---------- 商店 ---------- */
+.shop-screen {
+  background: rgba(6, 24, 48, 0.5);
+}
+.shop-card {
+  width: 780px;
+  max-width: 94vw;
+  padding: 24px 28px;
+}
+.shop-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 16px;
+}
+.shop-head h2 {
+  margin: 0;
+  font-size: 22px;
+  letter-spacing: 3px;
+  color: #fff;
+}
+.shop-gold {
+  margin-left: auto;
+  font-size: 15px;
+  color: #ffe08a;
+  font-weight: 700;
+}
+.btn-close {
+  border: none;
+  background: rgba(255, 255, 255, 0.1);
+  color: #cfe8fa;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  cursor: pointer;
+  font-size: 14px;
+  transition: background 0.15s;
+}
+.btn-close:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+.roadmap {
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 16px;
+}
+.road-node {
+  flex: 1;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(140, 205, 255, 0.18);
+  border-radius: 12px;
+  padding: 10px 6px;
+  text-align: center;
+  opacity: 0.55;
+  transition: all 0.2s;
+}
+.road-node.done {
+  opacity: 0.85;
+  border-color: rgba(120, 235, 160, 0.4);
+}
+.road-node.cur {
+  opacity: 1;
+  border-color: rgba(255, 210, 110, 0.75);
+  background: rgba(90, 60, 8, 0.5);
+  box-shadow: 0 0 18px rgba(255, 200, 90, 0.25);
+  transform: translateY(-2px);
+}
+.road-icon {
+  font-size: 24px;
+  line-height: 1;
+  margin-bottom: 4px;
+}
+.road-name {
+  font-size: 12px;
+  font-weight: 700;
+  color: #eaf6ff;
+}
+.road-detail {
+  font-size: 10px;
+  color: #9cc4e2;
+  margin-top: 2px;
+}
+.shop-current {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.cur-card,
+.next-card {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(140, 205, 255, 0.22);
+  border-radius: 14px;
+  padding: 14px 16px;
+  text-align: center;
+}
+.next-card {
+  border-color: rgba(255, 210, 110, 0.4);
+  background: rgba(90, 60, 8, 0.28);
+}
+.cur-title {
+  font-size: 11px;
+  color: #9cc4e2;
+  margin-bottom: 4px;
+  letter-spacing: 2px;
+}
+.cur-name {
+  font-size: 20px;
+  font-weight: 800;
+  color: #fff;
+  margin-bottom: 6px;
+}
+.next-name {
+  color: #ffe08a;
+}
+.cur-desc {
+  font-size: 12px;
+  color: #b8d8f2;
+  line-height: 1.7;
+  min-height: 36px;
+}
+.btn-buy {
+  width: 100%;
+  margin-top: 10px;
+  padding: 9px 0;
+  font-size: 14px;
+  color: #06283f;
+  background: linear-gradient(180deg, #ffd98a, #f5a83b);
+  border: none;
+  border-radius: 18px;
+  cursor: pointer;
+  font-weight: 800;
+  transition: opacity 0.15s, transform 0.15s;
+}
+.btn-buy:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+.btn-buy:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.max-card .cur-desc {
+  color: #7fe0a0;
+}
+.shop-tip {
+  margin: 16px 0 0;
+  font-size: 12px;
+  color: #9cc4e2;
+  line-height: 1.7;
+}
+
+/* ---------- 开始界面（画面由 StartScene.vue 负责） ---------- */
+.start-screen {
+  z-index: 25;
+  background: #062c4d;
+  overflow: hidden;
+  padding: 0;
+}
+
+/* ---------- 暂停 ---------- */
+.pause-screen .card {
+  padding: 30px 40px;
+}
+.pause-screen h2 {
+  margin: 0 0 20px;
+  font-size: 24px;
+  letter-spacing: 4px;
+}
+
+/* ---------- 靠近岛上商店提示 ---------- */
+.shop-near-tip {
+  position: absolute;
+  bottom: 20%;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 12px 30px;
+  background: rgba(10, 50, 90, 0.92);
+  border: 2px solid rgba(255, 212, 90, 0.85);
+  border-radius: 34px;
+  color: #fff7d6;
+  font-size: 16px;
+  letter-spacing: 2px;
+  z-index: 18;
+  box-shadow: 0 8px 34px rgba(0, 40, 90, 0.6);
+  pointer-events: none;
+}
+.shop-near-tip b {
+  color: #ffd43b;
+  font-size: 19px;
+}
+
+/* ---------- 过渡 ---------- */
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity 0.25s;
+}
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+}
+.pop-enter-active {
+  transition: all 0.25s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.pop-leave-active {
+  transition: opacity 0.2s;
+}
+.pop-enter-from {
+  opacity: 0;
+  transform: translateX(-50%) scale(0.7);
+}
+.pop-leave-to {
+  opacity: 0;
+}
+
+/* ==================== 时光胶囊：左侧按钮 ==================== */
+.dock-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  pointer-events: none;
+}
+.puzzle-dock {
+  position: relative;
+}
+.puzzle-dock .icon {
+  filter: drop-shadow(0 0 6px rgba(120, 220, 255, 0.55));
+}
+.puzzle-badge {
+  position: absolute;
+  top: -7px;
+  right: -7px;
+  min-width: 30px;
+  padding: 2px 6px;
+  border-radius: 11px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.5px;
+  color: #072033;
+  background: linear-gradient(180deg, #b9ecff, #46b6f5);
+  box-shadow: 0 2px 10px rgba(60, 180, 255, 0.6);
+}
+.puzzle-dock.full .puzzle-badge {
+  color: #3a2200;
+  background: linear-gradient(180deg, #ffe9a8, #f0b429);
+  box-shadow: 0 2px 14px rgba(255, 190, 60, 0.75);
+}
+.puzzle-dock.ready {
+  border-color: rgba(255, 214, 120, 0.85);
+  box-shadow: 0 6px 26px rgba(255, 180, 60, 0.35);
+  animation: dockPulse 2.4s ease-in-out infinite;
+}
+@keyframes dockPulse {
+  0%, 100% { box-shadow: 0 6px 22px rgba(255, 180, 60, 0.28); }
+  50%      { box-shadow: 0 6px 30px rgba(255, 190, 80, 0.6); }
+}
+
+/* ==================== 时光胶囊：拼图弹窗 ==================== */
+.puzzle-overlay {
+  z-index: 32;
+  background: radial-gradient(circle at 50% 42%, rgba(12, 52, 84, 0.55), rgba(2, 10, 20, 0.82));
+  backdrop-filter: blur(7px);
+}
+.puzzle-card {
+  position: relative;
+  width: 380px;
+  max-height: 94vh;
+  overflow-y: auto;
+  scrollbar-width: none;
+  padding: 20px 24px 18px;
+  border-radius: 26px;
+  text-align: center;
+  color: #eaf7ff;
+  background: linear-gradient(165deg, rgba(15, 44, 70, 0.97), rgba(4, 15, 28, 0.985));
+  border: 1px solid rgba(120, 218, 255, 0.3);
+  box-shadow: 0 34px 90px rgba(0, 8, 24, 0.75), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  animation: cardIn 0.42s cubic-bezier(0.22, 1.2, 0.36, 1) both;
+}
+.puzzle-card::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: 26px;
+  pointer-events: none;
+  background: radial-gradient(circle at 50% 0%, rgba(120, 220, 255, 0.30), transparent 58%);
+}
+.puzzle-card.complete {
+  border-color: rgba(255, 214, 130, 0.6);
+  box-shadow: 0 34px 90px rgba(0, 8, 24, 0.75), 0 0 70px rgba(255, 190, 80, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+.puzzle-head h2 {
+  margin: 0 0 6px;
+  font-size: 25px;
+  letter-spacing: 5px;
+  background: linear-gradient(180deg, #ffffff, #8fd8ff);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  text-shadow: 0 0 28px rgba(110, 200, 255, 0.35);
+}
+.puzzle-card::-webkit-scrollbar { display: none; }
+.puzzle-card.complete .puzzle-head h2 {
+  background: linear-gradient(180deg, #fff6d8, #ffc861);
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+.puzzle-sub {
+  margin: 0 0 6px;
+  font-size: 12.5px;
+  letter-spacing: 1px;
+  color: #9dc8e4;
+}
+.puzzle-list {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin: 6px 0 14px;
+}
+.pl-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 10px;
+  border-radius: 12px;
+  font-size: 12.5px;
+  color: #7fa4bd;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(140, 200, 235, 0.14);
+  transition: all 0.3s;
+}
+.pl-item.on {
+  color: #e9f8ff;
+  background: linear-gradient(180deg, rgba(60, 170, 235, 0.22), rgba(20, 90, 140, 0.18));
+  border-color: rgba(120, 220, 255, 0.5);
+  box-shadow: 0 0 16px rgba(70, 190, 255, 0.18) inset;
+}
+.pl-ico { font-size: 15px; }
+.pl-name { flex: 1; text-align: left; }
+.pl-state { font-size: 11px; opacity: 0.85; }
+.pl-item.on .pl-state { color: #7ff0c0; }
+.puzzle-close { width: 100%; letter-spacing: 4px; }
+
+/* ==================== 时光胶囊：获得动画 ==================== */
+.capsule-cinema {
+  z-index: 40;
+  flex-direction: column;
+  background: radial-gradient(circle at 50% 38%, rgba(40, 96, 140, 0.55), rgba(2, 8, 18, 0.94) 62%);
+  overflow: hidden;
+}
+.cine-rays {
+  position: absolute;
+  width: 1200px;
+  height: 1200px;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -58%);
+  background: conic-gradient(
+    from 0deg,
+    rgba(140, 220, 255, 0.16) 0deg 8deg, transparent 8deg 26deg,
+    rgba(140, 220, 255, 0.10) 26deg 32deg, transparent 32deg 60deg
+  );
+  filter: blur(6px);
+  animation: spinSlow 34s linear infinite;
+  pointer-events: none;
+}
+@keyframes spinSlow { to { transform: translate(-50%, -58%) rotate(360deg); } }
+.cine-rings {
+  position: absolute;
+  top: 38%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+.cine-ring {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 220px;
+  height: 220px;
+  margin: -110px 0 0 -110px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(150, 225, 255, 0.55);
+  animation: ringOut 3s ease-out infinite;
+}
+@keyframes ringOut {
+  0%   { transform: scale(0.5); opacity: 0; }
+  25%  { opacity: 0.7; }
+  100% { transform: scale(2.5); opacity: 0; }
+}
+.cine-stage {
+  position: relative;
+  animation: capsuleFloat 3.6s ease-in-out infinite, capsuleRise 0.9s cubic-bezier(0.22, 1.1, 0.36, 1) both;
+  filter: drop-shadow(0 0 40px rgba(120, 220, 255, 0.55));
+}
+@keyframes capsuleFloat {
+  0%, 100% { transform: translateY(0); }
+  50%      { transform: translateY(-10px); }
+}
+@keyframes capsuleRise {
+  from { opacity: 0; transform: translateY(40px) scale(0.85); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+.cine-text { position: relative; text-align: center; margin-top: 10px; }
+.cine-title {
+  margin: 0 0 10px;
+  font-size: 32px;
+  letter-spacing: 6px;
+  background: linear-gradient(180deg, #fffdf2, #ffd479 65%, #ffb43a);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  text-shadow: 0 0 40px rgba(255, 200, 100, 0.45);
+  animation: textUp 0.7s cubic-bezier(0.22, 1.1, 0.36, 1) both;
+}
+.cine-line {
+  margin: 0 0 16px;
+  font-size: 15.5px;
+  letter-spacing: 3px;
+  color: #d8f1ff;
+  animation: textUp 0.7s cubic-bezier(0.22, 1.1, 0.36, 1) both;
+}
+.cine-skill {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 20px 9px 14px;
+  border-radius: 30px;
+  background: linear-gradient(180deg, rgba(80, 200, 255, 0.22), rgba(30, 110, 190, 0.24));
+  border: 1px solid rgba(150, 230, 255, 0.55);
+  box-shadow: 0 0 30px rgba(80, 200, 255, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  animation: textUp 0.7s cubic-bezier(0.22, 1.1, 0.36, 1) both;
+}
+.skill-ico { font-size: 22px; }
+.skill-name { font-size: 17px; font-weight: 800; letter-spacing: 3px; color: #eaf9ff; }
+.skill-tag {
+  font-size: 11px;
+  letter-spacing: 1px;
+  padding: 2px 8px;
+  border-radius: 9px;
+  color: #05303f;
+  background: linear-gradient(180deg, #a9f7dd, #43d6a8);
+}
+@keyframes textUp {
+  from { opacity: 0; transform: translateY(14px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.cine-btn {
+  position: relative;
+  margin-top: 30px;
+  animation: textUp 0.7s cubic-bezier(0.22, 1.1, 0.36, 1) both;
+}
+
+/* ==================== 神秘海域：锁区提示 ==================== */
+.mystic-locked {
+  position: absolute;
+  left: 50%;
+  top: 18%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 22px 12px 14px;
+  border-radius: 16px;
+  z-index: 14;
+  background: linear-gradient(180deg, rgba(72, 16, 18, 0.92), rgba(40, 8, 12, 0.94));
+  border: 1px solid rgba(255, 110, 100, 0.6);
+  box-shadow: 0 12px 40px rgba(120, 10, 20, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(4px);
+}
+.ml-badge {
+  width: 30px;
+  height: 30px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  font-weight: 900;
+  font-size: 19px;
+  color: #fff;
+  background: linear-gradient(180deg, #ff7a6b, #d81e2c);
+  box-shadow: 0 0 18px rgba(255, 80, 70, 0.75);
+  animation: mlPulse 1.2s ease-in-out infinite;
+}
+@keyframes mlPulse {
+  0%, 100% { transform: scale(1); }
+  50%      { transform: scale(1.12); }
+}
+.ml-text { display: flex; flex-direction: column; line-height: 1.35; }
+.ml-text b { font-size: 14px; letter-spacing: 2px; color: #ffdcd8; }
+.ml-text span { font-size: 12px; color: #ffa9a1; letter-spacing: 1px; }
+
+/* ==================== 神秘海域：开启确认 ==================== */
+.mystic-overlay {
+  z-index: 34;
+  background: radial-gradient(circle at 50% 45%, rgba(10, 46, 92, 0.34), rgba(2, 12, 30, 0.66));
+  backdrop-filter: blur(4px);
+}
+.mystic-card {
+  position: relative;
+  width: 372px;
+  padding: 26px 28px 24px;
+  border-radius: 24px;
+  text-align: center;
+  color: #eaf7ff;
+  background: linear-gradient(165deg, rgba(12, 40, 74, 0.97), rgba(3, 12, 26, 0.985));
+  border: 1px solid rgba(120, 200, 255, 0.34);
+  box-shadow: 0 30px 80px rgba(0, 8, 26, 0.75), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  animation: cardIn 0.4s cubic-bezier(0.22, 1.2, 0.36, 1) both;
+  overflow: hidden;
+}
+.mc-glow {
+  position: absolute;
+  top: -60%;
+  left: 50%;
+  width: 320px;
+  height: 320px;
+  transform: translateX(-50%);
+  background: radial-gradient(circle, rgba(90, 190, 255, 0.35), transparent 65%);
+  pointer-events: none;
+  animation: mcGlow 4s ease-in-out infinite;
+}
+@keyframes mcGlow {
+  0%, 100% { opacity: 0.55; }
+  50%      { opacity: 1; }
+}
+.mc-head { position: relative; display: flex; align-items: center; justify-content: center; gap: 12px; }
+.mc-ico { font-size: 30px; filter: drop-shadow(0 0 12px rgba(90, 200, 255, 0.8)); animation: spinSlowIcon 9s linear infinite; }
+@keyframes spinSlowIcon { to { transform: rotate(360deg); } }
+.mc-head h2 {
+  margin: 0;
+  font-size: 23px;
+  letter-spacing: 6px;
+  background: linear-gradient(180deg, #ffffff, #86d3ff);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.mc-text {
+  position: relative;
+  margin: 16px 0 22px;
+  font-size: 14px;
+  line-height: 1.95;
+  letter-spacing: 1.5px;
+  color: #bcdcf2;
+}
+.mc-actions { position: relative; display: flex; gap: 14px; }
+.btn-yes, .btn-no {
+  flex: 1;
+  padding: 12px 0;
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 6px;
+  border-radius: 14px;
+  cursor: pointer;
+  transition: transform 0.15s, box-shadow 0.15s, filter 0.15s;
+}
+.btn-yes {
+  color: #042736;
+  background: linear-gradient(180deg, #b6ecff, #3fb0f0);
+  border: 1px solid rgba(255, 255, 255, 0.5);
+  box-shadow: 0 8px 26px rgba(50, 160, 240, 0.5);
+}
+.btn-no {
+  color: #c8e4f5;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(160, 210, 240, 0.35);
+}
+.btn-yes:hover, .btn-no:hover { transform: translateY(-2px); filter: brightness(1.08); }
+
+/* ==================== 驶入漩涡：过场氛围（3D 动画在引擎里） ==================== */
+.entering-fx {
+  z-index: 44;
+  background: transparent;
+  pointer-events: none;
+}
+/* 边角漫上来的雾光（真正的隧道与浓雾在 3D 里，这里只补一层氛围） */
+.ef-veil {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(circle at 50% 48%, rgba(234, 245, 255, 0) 34%, rgba(206, 227, 246, 0.55) 82%, rgba(186, 212, 238, 0.8) 100%);
+  opacity: 0;
+  animation: veilIn 14.6s ease-in both;
+}
+@keyframes veilIn {
+  0%   { opacity: 0; }
+  25%  { opacity: 0.68; }
+  75%  { opacity: 0.45; }
+  100% { opacity: 0.8; }
+}
+/* 卷进去的最后一刻：白闪，接人鱼王国 */
+.ef-flash {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at 50% 46%, #fff 8%, rgba(198, 240, 255, 0.92) 42%, rgba(160, 220, 255, 0.5) 72%, rgba(140, 200, 255, 0.2) 100%);
+  opacity: 0;
+  animation: flashIn 14.6s ease-in both;
+}
+@keyframes flashIn {
+  0%, 86% { opacity: 0; }
+  94%     { opacity: 0.74; }
+  100%    { opacity: 1; }
+}
+.ef-text {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 15%;
+  margin: 0;
+  text-align: center;
+  font-size: 17px;
+  letter-spacing: 10px;
+  color: #f4fbff;
+  text-shadow: 0 0 26px rgba(150, 220, 255, 0.95), 0 0 60px rgba(120, 190, 255, 0.6);
+  animation: textUp 14.6s ease both;
+}
+@keyframes textUp {
+  0%, 50% { opacity: 0; transform: translateY(14px); }
+  66%     { opacity: 1; transform: translateY(0); }
+  92%     { opacity: 1; }
+  100%    { opacity: 0; }
+}
+
+/* ==================== 人鱼王国 ==================== */
+.mermaid-realm {
+  z-index: 46;
+  flex-direction: column;
+  overflow: hidden;
+  background: radial-gradient(ellipse at 50% 8%, #1d6f9e 0%, #0a3a63 34%, #041b33 62%, #010a16 100%);
+}
+.mr-rays {
+  position: absolute;
+  inset: -10% -20% auto -20%;
+  height: 90%;
+  background: linear-gradient(180deg, rgba(150, 230, 255, 0.20), transparent 78%);
+  clip-path: polygon(42% 0, 58% 0, 78% 100%, 22% 100%);
+  filter: blur(14px);
+  animation: raysDrift 9s ease-in-out infinite alternate;
+}
+@keyframes raysDrift {
+  from { transform: translateX(-24px) scaleY(1); opacity: 0.55; }
+  to   { transform: translateX(24px) scaleY(1.08); opacity: 0.85; }
+}
+.mr-bubbles { position: absolute; inset: 0; pointer-events: none; }
+.mr-bubble {
+  position: absolute;
+  bottom: -30px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 32% 30%, rgba(255, 255, 255, 0.85), rgba(150, 220, 255, 0.18) 60%, transparent 72%);
+  border: 1px solid rgba(200, 240, 255, 0.35);
+  animation: bubbleUp linear infinite;
+}
+@keyframes bubbleUp {
+  0%   { transform: translate3d(0, 0, 0) scale(0.7); opacity: 0; }
+  12%  { opacity: 0.85; }
+  100% { transform: translate3d(var(--drift), -105vh, 0) scale(1.15); opacity: 0; }
+}
+.mr-inner { position: relative; text-align: center; color: #dff4ff; }
+.mr-crest {
+  font-size: 64px;
+  filter: drop-shadow(0 0 34px rgba(120, 220, 255, 0.85));
+  animation: crestFloat 4s ease-in-out infinite;
+}
+@keyframes crestFloat {
+  0%, 100% { transform: translateY(0) rotate(-3deg); }
+  50%      { transform: translateY(-12px) rotate(3deg); }
+}
+.mr-title {
+  margin: 6px 0 4px;
+  font-size: 46px;
+  letter-spacing: 16px;
+  text-indent: 16px;
+  background: linear-gradient(180deg, #ffffff, #a9e6ff 55%, #58c0f5);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  text-shadow: 0 0 60px rgba(120, 215, 255, 0.55);
+}
+.mr-sub {
+  font-size: 13px;
+  letter-spacing: 9px;
+  color: #7fc4e8;
+  margin-bottom: 26px;
+}
+.mr-note {
+  margin: 0 0 30px;
+  font-size: 14px;
+  line-height: 2;
+  letter-spacing: 2px;
+  color: #b3dcf2;
+}
+
+@keyframes cardIn {
+  from { opacity: 0; transform: translateY(18px) scale(0.96); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+</style>
+
+/* ==================== 人鱼王国：隐藏海面 HUD ==================== */
+.game-root.in-cine .hud,
+.game-root.in-cine .tool-dock,
+.game-root.in-cine .day-hud {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.5s;
+}
+.game-root.in-realm .hud,
+.game-root.in-realm .tool-dock,
+.game-root.in-realm .day-hud {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.3s ease;
+}
