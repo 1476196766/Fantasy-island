@@ -2398,11 +2398,11 @@ export function createOcean(scene) {
   {
     // 商店岛：草坪半径 ~17，沙滩到 40 —— 撒在草坪外圈的沙地上，避开石子小路
     const shopShells = createShellField({
-      count: 58,
+      count: 124,
       cx: ISLAND_POS.x,
       cz: ISLAND_POS.z,
       rMin: 20.5,
-      rMax: 37.5,
+      rMax: 36,
       groundY: (x, z) => groundY(x, z),
       avoid: (x, z) => distToPathPt(x, z) < 2.6,
     })
