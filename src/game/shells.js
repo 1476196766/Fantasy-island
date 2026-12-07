@@ -127,7 +127,8 @@ export function createShellField(o) {
   const count = o.count ?? 40
   for (let i = 0; i < count * 3 && g.children.length < count; i++) {
     const a = rand(0, Math.PI * 2)
-    const r = rand(o.rMin, o.rMax)
+    // 偏向 rMax：贝壳多半是浪推上来的，越靠水线越密
+    const r = o.rMin + (o.rMax - o.rMin) * Math.random() ** (o.bias ?? 0.7)
     const x = o.cx + Math.cos(a) * r
     const z = o.cz + Math.sin(a) * r
     if (o.avoid && o.avoid(x, z)) continue

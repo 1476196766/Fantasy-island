@@ -2405,11 +2405,11 @@ export function createOcean(scene) {
     scene.add(shopShells)
     // 家岛：草坪 19.6，沙滩到 36
     const homeShells = createShellField({
-      count: 52,
+      count: 108,
       cx: HOME.x,
       cz: HOME.z,
       rMin: 21.5,
-      rMax: 34,
+      rMax: 34.5,
       groundY: (x, z) => groundY(x, z),
     })
     scene.add(homeShells)
