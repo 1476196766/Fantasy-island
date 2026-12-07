@@ -273,44 +273,56 @@ export function createOcean(scene) {
         uniform float uFlash;
         varying vec3 vDir;
 
-        float hash21(vec2 p) {
-          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+        float hash31(vec3 p) {
+          p = fract(p * 0.3183099 + vec3(0.11, 0.17, 0.23));
+          p *= 17.0;
+          return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
         }
-        float vnoise(vec2 p) {
-          vec2 i = floor(p), f = fract(p);
+        // 三维值噪声：直接在球面方向上采样，云团才是「团」而不是被
+        // 平面投影拉成的一条条横带（视线接近水平时平面投影会拉爆）
+        float noise3(vec3 x) {
+          vec3 i = floor(x), f = fract(x);
           f = f * f * (3.0 - 2.0 * f);
-          return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
-                     mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y);
+          return mix(
+            mix(mix(hash31(i + vec3(0.0, 0.0, 0.0)), hash31(i + vec3(1.0, 0.0, 0.0)), f.x),
+                mix(hash31(i + vec3(0.0, 1.0, 0.0)), hash31(i + vec3(1.0, 1.0, 0.0)), f.x), f.y),
+            mix(mix(hash31(i + vec3(0.0, 0.0, 1.0)), hash31(i + vec3(1.0, 0.0, 1.0)), f.x),
+                mix(hash31(i + vec3(0.0, 1.0, 1.0)), hash31(i + vec3(1.0, 1.0, 1.0)), f.x), f.y),
+            f.z);
         }
-        float fbm5(vec2 p) {
+        float fbm3(vec3 p) {
           float v = 0.0, a = 0.5;
-          for (int i = 0; i < 5; i++) { v += a * vnoise(p); p *= 2.03; a *= 0.5; }
-          return v;
+          for (int i = 0; i < 3; i++) { v += a * noise3(p); p *= 2.07; a *= 0.5; }
+          return v / 0.875;
         }
 
         void main() {
           vec3 d = normalize(vDir);
-          // 天顶平面投影：越靠海平线拉伸得越厉害，正好是云层向远方汇聚的透视
-          vec2 p = d.xz / max(d.y, 0.10) * 0.75;
           float t = uTime;
-          // 三层不同尺度 / 不同速度的云叠在一起，云团才会「翻涌」而不是平移
-          float n1 = fbm5(p * 0.55 + vec2(t * 0.010, t * 0.006));
-          float n2 = fbm5(p * 1.15 - vec2(t * 0.019, -t * 0.013));
-          float n3 = fbm5(p * 2.60 + vec2(-t * 0.032, t * 0.023));
-          float dens = n1 * 0.55 + n2 * 0.30 + n3 * 0.15;
+          vec3 sp = d * 2.6;
+          // 慢的一层是整片云墙，快的一层只算一次噪声做翻滚的细节
+          //（全屏 3D 噪声很吃填充率，细节层不再叠 fbm）
+          float n1 = fbm3(sp + vec3(t * 0.013, t * 0.004, t * 0.009));
+          float n2 = noise3(sp * 5.2 - vec3(t * 0.026, -t * 0.009, t * 0.019));
+          float dens = n1 * 0.78 + n2 * 0.22;
 
-          // 风暴越强云越厚，缝隙被一点点填满（0.3 稀 → 0.86 密不透风）
-          float cover = mix(0.30, 0.86, uStorm);
-          float a = smoothstep(cover - 0.20, cover + 0.14, dens);
-          // 贴近海平线淡出，避免看出半球的边缘
-          a *= smoothstep(0.0, 0.17, d.y);
+          /* fbm 的值集中在 0.42~0.60，阈值必须落在这个区间里，
+             否则 smoothstep 恒为 0，云整片消失。 */
+          float cover = mix(0.38, 0.475, uStorm);
+          float a = smoothstep(cover - 0.07, cover + 0.07, dens);
+          // 再叠一层大尺度的「云墙」：头顶要连成片，而不是碎棉絮
+          float wall = smoothstep(0.42, 0.58, n1) * uStorm;
+          a = clamp(a * 1.45 + wall * 0.50, 0.0, 1.0);
+          // 贴近海平线淡出，避免看出半球的边缘；抬头看时云更厚
+          a *= smoothstep(0.0, 0.15, d.y);
+          a *= 0.72 + 0.28 * smoothstep(0.10, 0.80, d.y);
           a *= uStorm;
 
           // 云底颜色：薄处透出铅灰，厚处压到近黑
-          vec3 thin  = vec3(0.30, 0.35, 0.42);
-          vec3 thick = vec3(0.045, 0.055, 0.072);
-          vec3 col = mix(thin, thick, smoothstep(0.34, 0.74, dens));
-          col *= 0.80 + 0.38 * n2;            // 云团自身的明暗起伏
+          vec3 thin  = vec3(0.19, 0.195, 0.215);
+          vec3 thick = vec3(0.032, 0.034, 0.040);
+          vec3 col = mix(thin, thick, smoothstep(0.35, 0.72, dens));
+          col *= 0.78 + 0.40 * n2;            // 云团自身的明暗起伏
 
           // 闪电：整片云被从内部点亮，云厚的地方透光更强
           float lit = uFlash * (0.30 + 0.95 * smoothstep(0.38, 0.80, dens));
@@ -537,22 +549,24 @@ export function createOcean(scene) {
     // 否则玩家视野一片糊，分不清岛和船。所以这里比纯末日风更亮一档。
     if (stormK > 0.001) {
       const s = stormK
-      sunLight.intensity *= 1 - s * 0.55
-      hemi.intensity *= 1 - s * 0.26
-      amb.intensity *= 1 - s * 0.20
+      sunLight.intensity *= 1 - s * 0.68
+      hemi.intensity *= 1 - s * 0.34
+      amb.intensity *= 1 - s * 0.24
       fill.intensity *= 1 - s * 0.22
       floorLight.intensity *= 1 - s * 0.30
       floorFill.intensity *= 1 - s * 0.30
-      scene.fog.color.lerp(_c3.set('#7d8f9d'), s * 0.58)
+      scene.fog.color.lerp(_c3.set('#4f5b66'), s * 0.80)
       scene.fog.near = OCEAN.fogNear - s * 70
       scene.fog.far = OCEAN.fogFar - s * 250
-      skyUniforms.uDayTop.value.lerp(_c1.set('#4b586a'), s * 0.72)
-      skyUniforms.uDayHorizon.value.lerp(_c2.set('#8a99a6'), s * 0.64)
+      skyUniforms.uDayTop.value.lerp(_c1.set('#333c49'), s * 0.90)
+      skyUniforms.uDayHorizon.value.lerp(_c2.set('#5c6772'), s * 0.85)
       skyUniforms.uSunColor.value.multiplyScalar(1 - s * 0.85)
-      const stormTint = _c1.set('#ffffff').lerp(_c2.set('#2b323c'), s * 0.94)
+      /* 风暴时这几片 sprite 云要「退场」：它们是白云，浮在云穹上就是
+         一块块刺眼的亮斑。让它们淡出变暗，把天空整个交给云穹。 */
+      const stormTint = _c1.set('#ffffff').lerp(_c2.set('#1d232b'), s * 0.96)
       for (const c of clouds) {
         c.material.color.copy(stormTint)
-        c.material.opacity = Math.min(1, c.userData.baseOpacity * (1 - nightK * 0.45) + s * 0.5)
+        c.material.opacity = c.userData.baseOpacity * (1 - nightK * 0.45) * (1 - s * 0.55)
       }
       // 海底也暗下来：乌云遮住阳光
       seabedMat.uniforms.uLight.value *= 1 - s * 0.45
@@ -560,16 +574,18 @@ export function createOcean(scene) {
     }
 
     // ---------- 闪电：白光瞬间照亮全场 ----------
+    // 风暴里本来就压得很暗，补光给太猛会整屏过曝 —— 只剩一片白，
+    // 反而看不出「雷雨天」。这里只求「一瞬间看清轮廓」，不追求亮。
     if (flashK > 0.001) {
       const f = flashK
-      sunLight.intensity += f * 3.2
-      hemi.intensity += f * 2.2
-      amb.intensity += f * 1.7
-      scene.fog.color.lerp(_c1.set('#dfeeff'), f * 0.55)
-      skyUniforms.uDayHorizon.value.lerp(_c2.set('#eaf4ff'), f * 0.7)
+      sunLight.intensity += f * 1.9
+      hemi.intensity += f * 1.25
+      amb.intensity += f * 0.95
+      scene.fog.color.lerp(_c1.set('#cfe0f2'), f * 0.34)
+      skyUniforms.uDayHorizon.value.lerp(_c2.set('#dbe9f8'), f * 0.48)
       // 云被从内部照亮，整片天一起白一下，比只亮地面更像「雷」
       for (let i = 0; i < clouds.length; i++) {
-        clouds[i].material.color.lerp(_c2.set('#e6f2ff'), f * 0.78)
+        clouds[i].material.color.lerp(_c2.set('#dbe9f8'), f * 0.7)
       }
     }
   }
@@ -1333,7 +1349,7 @@ export function createOcean(scene) {
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
     rain = new THREE.Points(geo, new THREE.PointsMaterial({
       // 雨点要细、要淡：太大太亮会在镜头前糊成一片白雾，看不清岛和船
-      color: '#dceaf6', size: 0.19, transparent: true, opacity: 0,
+      color: '#a9c0d4', size: 0.07, transparent: true, opacity: 0,
       depthWrite: false, fog: true,
     }))
     rain.frustumCulled = false
@@ -1353,7 +1369,7 @@ export function createOcean(scene) {
       bolt.geometry.dispose()
     }
     const pts = []
-    let x = 0, y = 168, z = 0
+    let x = 0, y = 215, z = 0
     pts.push(new THREE.Vector3(0, y, 0))
     while (y > 0) {
       y -= rand(8, 17)
@@ -1614,7 +1630,7 @@ export function createOcean(scene) {
     if (stormK > 0.02) {
       ensureRain()
       rain.visible = true
-      rain.material.opacity = stormK * 0.62
+      rain.material.opacity = stormK * 0.5
       rain.position.set(camPos.x, 0, camPos.z)
       const pos = rain.geometry.attributes.position.array
       for (let i = 0; i < RAIN_COUNT; i++) {
