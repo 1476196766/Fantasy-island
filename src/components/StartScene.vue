@@ -21,10 +21,10 @@ defineEmits(['start'])
     <!-- 标题与按钮 -->
     <div class="start-content">
       <div class="title-box">
-        <span class="title-echo" aria-hidden="true">深海奇遇</span>
-        <span class="title-rim" aria-hidden="true">深海奇遇</span>
-        <span class="title-edge" aria-hidden="true">深海奇遇</span>
-        <h1 class="game-title">深海奇遇</h1>
+        <span class="title-echo" aria-hidden="true">奇幻岛屿</span>
+        <span class="title-rim" aria-hidden="true">奇幻岛屿</span>
+        <span class="title-edge" aria-hidden="true">奇幻岛屿</span>
+        <h1 class="game-title">奇幻岛屿</h1>
       </div>
       <p class="title-sub">扬 帆 出 海 · 捕 鱼 为 生 · 探 寻 深 海 的 秘 密</p>
       <button class="btn-start" @click="$emit('start')">

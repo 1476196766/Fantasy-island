@@ -1,5 +1,5 @@
 ' ============================================================
-'  Haidao Fishing - desktop launcher
+'  Fantasy Island - desktop launcher
 '  Double click the desktop shortcut to start the local game
 '  service silently, then open the game in an app-style window.
 ' ============================================================
@@ -23,7 +23,7 @@ If Err.Number <> 0 Then
   Err.Clear
   ' node not found: show a short message
   MsgBox "Cannot find Node.js on this computer." & vbCrLf & _
-         "Please install Node.js first, then double click again.", 16, "Haidao Fishing"
+         "Please install Node.js first, then double click again.", 16, "Fantasy Island"
   WScript.Quit 1
 End If
 On Error GoTo 0
@@ -40,7 +40,7 @@ Next
 
 If Not ok Then
   MsgBox "The game service did not start." & vbCrLf & _
-         "Please run this file once more.", 48, "Haidao Fishing"
+         "Please run this file once more.", 48, "Fantasy Island"
   WScript.Quit 1
 End If
 
