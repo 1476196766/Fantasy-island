@@ -84,9 +84,12 @@ const FISH_SCHOOL_PLAN = [
 
 /** 海啸过后涌进来的“大群”（额外加的鱼群，第二天天亮就会散去） */
 const FISH_BLOOM_PLAN = [
-  ['tang', 46, 20, 60], ['cyan', 44, -70, -60], ['yellow', 42, 70, 40],
-  ['koi', 30, -30, 20], ['parrot', 34, 100, -40], ['grouper', 26, -110, 40],
-  ['rainbow', 28, 40, -90], ['bluefish', 28, -60, 90],
+  ['tang', 52, 20, 60], ['cyan', 50, -70, -60], ['yellow', 48, 70, 40],
+  ['koi', 36, -30, 20], ['parrot', 40, 100, -40], ['grouper', 32, -110, 40],
+  ['rainbow', 34, 40, -90], ['bluefish', 34, -60, 90],
+  // 水墙把深海的鱼整片卷上来：再补四群，退潮后海面明显比平时热闹
+  ['clown', 44, 0, -20], ['angel', 32, 130, 60], ['butterfly', 36, -140, -30],
+  ['purple', 34, 60, 120],
 ]
 
 /** 天刚亮时涌上来的“晨间鱼潮”（天亮刷新时额外叠一层，当天有效） */
@@ -351,6 +354,8 @@ export class FishingGame {
     for (const [id, count, cx, cz] of FISH_SCHOOL_PLAN) {
       this.addSchool(id, count, cx, cz, false)
     }
+    // 基础编成容量：生态补充逻辑以它为上限（鱼潮另算，不会越补越多）
+    this.fishCap = this.fish.length
 
     // ----- 水母 / 海龟 -----
     for (let i = 0; i < 10; i++) {
