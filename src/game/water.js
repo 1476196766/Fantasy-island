@@ -37,16 +37,16 @@ function waveBase(x, z, t) {
  */
 function waveStorm(x, z, t) {
   return (
-    Math.sin(x * 0.11 + z * 0.07 - t * 0.95) * 3.30 +   // λ≈57m  T≈6.6s 主涌浪
-    Math.sin(x * 0.23 - z * 0.31 + t * 1.35) * 1.85 +   // λ≈27m  T≈4.6s
-    Math.sin(x * 0.55 + z * 0.49 - t * 2.05) * 1.50 +   // λ≈11m  T≈3.1s 陡浪（看得出「浪头」）
-    Math.sin(z * 0.62 - t * 1.75 + 0.8) * 0.95 +        // 横向短浪：船被从侧面顶
-    Math.sin((x - z) * 0.87 + t * 2.9) * 0.35           // 碎浪
+    Math.sin(x * 0.11 + z * 0.07 - t * 0.95) * 4.15 +   // λ≈57m  T≈6.6s 主涌浪
+    Math.sin(x * 0.23 - z * 0.31 + t * 1.35) * 2.35 +   // λ≈27m  T≈4.6s
+    Math.sin(x * 0.55 + z * 0.49 - t * 2.05) * 1.85 +   // λ≈11m  T≈3.1s 陡浪（看得出「浪头」）
+    Math.sin(z * 0.62 - t * 1.75 + 0.8) * 1.25 +        // 横向短浪：船被从侧面顶
+    Math.sin((x - z) * 0.87 + t * 2.9) * 0.45           // 碎浪
   )
 }
 
 function waveSum(x, z, t) {
-  return waveBase(x, z, t) * (1 + stormK * 0.30) + waveStorm(x, z, t) * stormK
+  return waveBase(x, z, t) * (1 + stormK * 0.45) + waveStorm(x, z, t) * stormK
 }
 
 /* ------------------------------------------------------------
@@ -203,15 +203,15 @@ export function createSea(scene) {
 
       // 风暴浪（与 JS waveStorm 保持一致）：长周期涌浪，船才会「摇」而不是「跳」
       float waveStorm(vec2 p, float t) {
-        return sin(p.x * 0.11 + p.y * 0.07 - t * 0.95) * 3.30
-             + sin(p.x * 0.23 - p.y * 0.31 + t * 1.35) * 1.85
-             + sin(p.x * 0.55 + p.y * 0.49 - t * 2.05) * 1.50
-             + sin(p.y * 0.62 - t * 1.75 + 0.8) * 0.95
-             + sin((p.x - p.y) * 0.87 + t * 2.9) * 0.35;
+        return sin(p.x * 0.11 + p.y * 0.07 - t * 0.95) * 4.15
+             + sin(p.x * 0.23 - p.y * 0.31 + t * 1.35) * 2.35
+             + sin(p.x * 0.55 + p.y * 0.49 - t * 2.05) * 1.85
+             + sin(p.y * 0.62 - t * 1.75 + 0.8) * 1.25
+             + sin((p.x - p.y) * 0.87 + t * 2.9) * 0.45;
       }
 
       float wave(vec2 p, float t) {
-        return waveBase(p, t) * (1.0 + uStorm * 0.30) + waveStorm(p, t) * uStorm;
+        return waveBase(p, t) * (1.0 + uStorm * 0.45) + waveStorm(p, t) * uStorm;
       }
 
       void main() {
@@ -352,7 +352,8 @@ export function createSea(scene) {
          * 那层「奶白色雾」其实是泡沫而不是水色，也是画面发灰的主因。 */
         float crestNoise = fbm2(vWorldPos.xz * 1.55 + vec2(uTime * 0.33, -uTime * 0.27));
         // 风暴时白沫阈值大幅降低：浪尖到处炸白花
-        float crest = smoothstep(1.60 - uStorm * 1.05, 1.94, vWave)
+        //（浪幅调高后阈值同步上调，否则整片海面会糊成一片白）
+        float crest = smoothstep(1.78 - uStorm * 1.12, 2.12, vWave)
                     * smoothstep(0.42, 0.92, crestNoise);
 
         /* ---- 拍岸浪：一条条白浪线从外海推向沙滩 ----
