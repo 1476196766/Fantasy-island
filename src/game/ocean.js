@@ -241,6 +241,91 @@ export function createOcean(scene) {
     clouds.push(sp)
   }
 
+  // ==================== 风暴云穹（海啸前压到头顶的乌云） ====================
+  /* 34 片云 sprite 只够晴天点缀：它们又薄又散，风暴时只是「变灰」，
+     天空还是亮的，压不出「天要塌下来」的感觉。
+     这里再包一层半球形云壳，用 5 层 fbm 噪声画出翻滚的云团，
+     强度跟着 stormK 淡入 —— 乌云从头顶一路堆到海平线，
+     闪电时整片云层从内部透亮。 */
+  const canopyUniforms = {
+    uTime: { value: 0 },
+    uStorm: { value: 0 },
+    uFlash: { value: 0 },
+  }
+  const stormCanopy = new THREE.Mesh(
+    new THREE.SphereGeometry(900, 56, 30, 0, Math.PI * 2, 0, Math.PI * 0.60),
+    new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      transparent: true,
+      depthWrite: false,
+      fog: false,
+      uniforms: canopyUniforms,
+      vertexShader: /* glsl */ `
+        varying vec3 vDir;
+        void main() {
+          vDir = position;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uTime;
+        uniform float uStorm;
+        uniform float uFlash;
+        varying vec3 vDir;
+
+        float hash21(vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+        }
+        float vnoise(vec2 p) {
+          vec2 i = floor(p), f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+                     mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y);
+        }
+        float fbm5(vec2 p) {
+          float v = 0.0, a = 0.5;
+          for (int i = 0; i < 5; i++) { v += a * vnoise(p); p *= 2.03; a *= 0.5; }
+          return v;
+        }
+
+        void main() {
+          vec3 d = normalize(vDir);
+          // 天顶平面投影：越靠海平线拉伸得越厉害，正好是云层向远方汇聚的透视
+          vec2 p = d.xz / max(d.y, 0.10) * 0.75;
+          float t = uTime;
+          // 三层不同尺度 / 不同速度的云叠在一起，云团才会「翻涌」而不是平移
+          float n1 = fbm5(p * 0.55 + vec2(t * 0.010, t * 0.006));
+          float n2 = fbm5(p * 1.15 - vec2(t * 0.019, -t * 0.013));
+          float n3 = fbm5(p * 2.60 + vec2(-t * 0.032, t * 0.023));
+          float dens = n1 * 0.55 + n2 * 0.30 + n3 * 0.15;
+
+          // 风暴越强云越厚，缝隙被一点点填满（0.3 稀 → 0.86 密不透风）
+          float cover = mix(0.30, 0.86, uStorm);
+          float a = smoothstep(cover - 0.20, cover + 0.14, dens);
+          // 贴近海平线淡出，避免看出半球的边缘
+          a *= smoothstep(0.0, 0.17, d.y);
+          a *= uStorm;
+
+          // 云底颜色：薄处透出铅灰，厚处压到近黑
+          vec3 thin  = vec3(0.30, 0.35, 0.42);
+          vec3 thick = vec3(0.045, 0.055, 0.072);
+          vec3 col = mix(thin, thick, smoothstep(0.34, 0.74, dens));
+          col *= 0.80 + 0.38 * n2;            // 云团自身的明暗起伏
+
+          // 闪电：整片云被从内部点亮，云厚的地方透光更强
+          float lit = uFlash * (0.30 + 0.95 * smoothstep(0.38, 0.80, dens));
+          col += vec3(0.60, 0.72, 0.94) * lit;
+
+          gl_FragColor = vec4(col, a);
+        }
+      `,
+    })
+  )
+  stormCanopy.frustumCulled = false
+  stormCanopy.renderOrder = 1        // 画在天空穹顶之后、其他物体之前
+  stormCanopy.visible = false
+  scene.add(stormCanopy)
+
   // ==================== 主光照（晴天热带正午） ====================
   // 太阳主光：偏暖白，负责珊瑚/船体/棕榈的明暗与投影
   const sunLight = new THREE.DirectionalLight(0xfff3d6, 3.1)
@@ -336,6 +421,7 @@ export function createOcean(scene) {
   let boltTimer = 2.5
   let bolt = null           // 闪电管道 mesh
   let boltT = 0
+  let chainT = 0            // 连锁闪电的延迟
   let rain = null           // 暴雨粒子
   let rainVel = null
   let waveWall = null       // 海啸巨浪墙
@@ -463,10 +549,10 @@ export function createOcean(scene) {
       skyUniforms.uDayTop.value.lerp(_c1.set('#4b586a'), s * 0.72)
       skyUniforms.uDayHorizon.value.lerp(_c2.set('#8a99a6'), s * 0.64)
       skyUniforms.uSunColor.value.multiplyScalar(1 - s * 0.85)
-      const stormTint = _c1.set('#ffffff').lerp(_c2.set('#39424e'), s * 0.88)
+      const stormTint = _c1.set('#ffffff').lerp(_c2.set('#2b323c'), s * 0.94)
       for (const c of clouds) {
         c.material.color.copy(stormTint)
-        c.material.opacity = Math.min(1, c.userData.baseOpacity * (1 - nightK * 0.45) + s * 0.35)
+        c.material.opacity = Math.min(1, c.userData.baseOpacity * (1 - nightK * 0.45) + s * 0.5)
       }
       // 海底也暗下来：乌云遮住阳光
       seabedMat.uniforms.uLight.value *= 1 - s * 0.45
@@ -476,11 +562,15 @@ export function createOcean(scene) {
     // ---------- 闪电：白光瞬间照亮全场 ----------
     if (flashK > 0.001) {
       const f = flashK
-      sunLight.intensity += f * 2.4
-      hemi.intensity += f * 1.7
-      amb.intensity += f * 1.4
-      scene.fog.color.lerp(_c1.set('#dfeeff'), f * 0.42)
-      skyUniforms.uDayHorizon.value.lerp(_c2.set('#eaf4ff'), f * 0.55)
+      sunLight.intensity += f * 3.2
+      hemi.intensity += f * 2.2
+      amb.intensity += f * 1.7
+      scene.fog.color.lerp(_c1.set('#dfeeff'), f * 0.55)
+      skyUniforms.uDayHorizon.value.lerp(_c2.set('#eaf4ff'), f * 0.7)
+      // 云被从内部照亮，整片天一起白一下，比只亮地面更像「雷」
+      for (let i = 0; i < clouds.length; i++) {
+        clouds[i].material.color.lerp(_c2.set('#e6f2ff'), f * 0.78)
+      }
     }
   }
 
@@ -1252,8 +1342,8 @@ export function createOcean(scene) {
     scene.add(rain)
   }
 
-  /** 闪电：锯齿管道 + Bloom 自发光，0.22 秒内闪两下 */
-  function strikeBolt() {
+  /** 闪电：锯齿管道 + 一条分叉 + Bloom 自发光，0.22 秒内闪两下 */
+  function strikeBolt(chained = false) {
     const a = rand(0, Math.PI * 2)
     const d = rand(45, 170)
     const bx = camPos.x + Math.cos(a) * d
@@ -1263,7 +1353,7 @@ export function createOcean(scene) {
       bolt.geometry.dispose()
     }
     const pts = []
-    let x = 0, y = 135, z = 0
+    let x = 0, y = 168, z = 0
     pts.push(new THREE.Vector3(0, y, 0))
     while (y > 0) {
       y -= rand(8, 17)
@@ -1272,7 +1362,26 @@ export function createOcean(scene) {
       pts.push(new THREE.Vector3(x, Math.max(0, y), z))
     }
     const curve = new THREE.CatmullRomCurve3(pts)
-    const geo = new THREE.TubeGeometry(curve, 40, 0.30, 5, false)
+    // 主干加粗到 0.42：远处 100m 外也看得见，不再是一条细白线
+    const mainGeo = new THREE.TubeGeometry(curve, 44, 0.42, 5, false)
+    // 分叉：从主干中段再劈出一条细枝，闪电才有「撕裂」的形状
+    const fi = Math.min(pts.length - 2, Math.max(2, Math.floor(pts.length * rand(0.25, 0.55))))
+    const f0 = pts[fi]
+    let fx = f0.x, fy = f0.y, fz = f0.z
+    const fp = [new THREE.Vector3(fx, fy, fz)]
+    for (let i = 0; i < 6; i++) {
+      fx += rand(-9, 9)
+      fy -= rand(9, 16)
+      fz += rand(-9, 9)
+      fp.push(new THREE.Vector3(fx, Math.max(0, fy), fz))
+      if (Math.random() < 0.22) break
+    }
+    const forkGeo = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(fp), 16, 0.20, 4, false)
+    const geo = mergeGeometries([mainGeo, forkGeo]) || mainGeo
+    if (geo !== mainGeo) {
+      mainGeo.dispose()
+      forkGeo.dispose()
+    }
     bolt = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
       color: '#eaf6ff', transparent: true, opacity: 1,
       blending: THREE.AdditiveBlending, depthWrite: false, fog: false,
@@ -1280,9 +1389,11 @@ export function createOcean(scene) {
     bolt.position.set(bx, 0, bz)
     bolt.frustumCulled = false
     scene.add(bolt)
-    boltT = 0.22
+    boltT = 0.24
     flashK = 1.0
     thunder(clamp(d / 180, 0.1, 0.95))
+    // 连锁：风暴够猛时，主雷之后 0.1~0.3 秒再补一条
+    if (!chained && stormK > 0.5 && Math.random() < 0.38) chainT = rand(0.10, 0.28)
   }
 
   // ==================== 海啸巨浪（由远及近压过来的水墙） ====================
@@ -1491,6 +1602,14 @@ export function createOcean(scene) {
     setWaterStorm(stormK)
     sea.mesh.material.uniforms.uStorm.value = stormK
 
+    // 乌云穹顶：随风暴淡入，闪电时整片云透亮
+    stormCanopy.visible = stormK > 0.008
+    if (stormCanopy.visible) {
+      canopyUniforms.uTime.value = time
+      canopyUniforms.uStorm.value = stormK
+      canopyUniforms.uFlash.value = flashK
+    }
+
     // 暴雨粒子
     if (stormK > 0.02) {
       ensureRain()
@@ -1530,8 +1649,8 @@ export function createOcean(scene) {
       crashTimer = rand(1.2, 2.6)
     }
 
-    // 闪电调度（越猛越频繁）
-    flashK = Math.max(0, flashK - dt * 5.5)
+    // 闪电调度：乌云一压顶就开始闪（stormK 0.14 起），越猛越频繁
+    flashK = Math.max(0, flashK - dt * 4.6)
     if (bolt) {
       boltT -= dt
       if (boltT <= 0) {
@@ -1543,11 +1662,19 @@ export function createOcean(scene) {
         bolt.material.opacity = boltT > 0.15 ? 1 : (boltT > 0.09 ? 0.25 : 0.85)
       }
     }
-    if (stormK > 0.35) {
+    // 连锁闪电：主雷落下后隔 0.1~0.3 秒再补一条，像整片天被撕开
+    if (chainT > 0) {
+      chainT -= dt
+      if (chainT <= 0) {
+        chainT = 0
+        strikeBolt(true)
+      }
+    }
+    if (stormK > 0.14) {
       boltTimer -= dt
       if (boltTimer <= 0) {
         strikeBolt()
-        boltTimer = rand(1.1, 3.4) * (1.15 - stormK * 0.45)
+        boltTimer = rand(0.55, 2.4) * (1.25 - stormK * 0.55)
       }
     }
 
