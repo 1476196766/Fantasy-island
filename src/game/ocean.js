@@ -2476,6 +2476,21 @@ export function createOcean(scene) {
     crabFields.push(crabs)
   }
 
+  // ==================== 商店岛沙滩：小石块 ====================
+  {
+    const pebbles = createPebbleField({
+      count: 104,
+      cx: ISLAND_POS.x,
+      cz: ISLAND_POS.z,
+      rMin: 19.5,
+      rMax: 34.5,
+      groundY: (x, z) => groundY(x, z),
+      avoid: (x, z) => distToPathPt(x, z) < 3.0,
+      scale: [0.09, 0.36],
+    })
+    scene.add(pebbles)
+  }
+
   // ==================== 粉色章鱼（纯装饰，不可捕捞） ====================
   {
     const spots = [
