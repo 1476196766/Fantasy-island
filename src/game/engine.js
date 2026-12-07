@@ -1010,7 +1010,10 @@ export class FishingGame {
          * 这里用 0 → 0.95 的幂曲线：警报刚响时几乎看不出变化，
          * 20 秒前后开始明显起浪，10 秒内海面彻底翻白，登陆那一刻最猛。 */
         const k = clamp(1 - left / 30, 0, 1)
-        this.ocean.setStorm(0.95 * Math.pow(k, 1.15))
+        /* 乌云要「先到」：0.72 次幂让前段爬得更快 —— 警报响后 8~10 秒
+         * 天就黑透了（stormK 约 0.4，闪电开始劈），最后 10 秒再顶到 0.95。
+         * 先变天、再起浪、最后才是水墙，恐怖的层次才出得来。 */
+        this.ocean.setStorm(0.95 * Math.pow(k, 0.72))
         if (!T.warn30) {
           T.warn30 = true
           this.hooks.onTsunamiWarning?.(30)
@@ -1026,7 +1029,8 @@ export class FishingGame {
         if (left <= 15) {
           this.rumbleT = (this.rumbleT ?? rand(1.2, 2.2)) - dt
           if (this.rumbleT <= 0) {
-            this.rumbleT = rand(3.4, 4.8)
+            // 越接近登陆，震得越密：从「隔几秒一下」变成「连着抖」
+            this.rumbleT = rand(1.6, 3.0) * (0.55 + (left / 15) * 0.45)
             this.hooks.shake?.()
           }
         }
@@ -1465,10 +1469,20 @@ export class FishingGame {
      * 摇晃），海啸逼近时给到 3.3 以上——30° 的横摇，舷沿几乎贴到水面，
      * 就是「船快被浪推翻」的观感。 */
     const storm = clamp(this.ocean.storm ?? 0, 0, 1)
-    const rollK = (1.30 + 2.30 * storm) * gainMul
-    const pitchK = (1.25 + 0.55 * storm) * gainMul
-    const tRoll = clamp(Math.atan2(hStbd - hPort, 2.6) * rollK + rise * 0.05, -0.50, 0.50)
-    const tPitch = clamp(-Math.atan2(hBow - hStern, 3.8) * pitchK - rise * 0.03, -0.38, 0.38)
+    const rollK = (1.30 + 3.10 * storm) * gainMul
+    const pitchK = (1.25 + 1.05 * storm) * gainMul
+    /* 阵风：风暴里每隔几秒有一股横风从一侧压过来，船猛地歪一下再摆回去。
+     * 只跟着浪坡摇是「规律」的，加了阵风才像随时会翻——玩家会下意识去扶舵。 */
+    this.gustT = (this.gustT ?? rand(2.4, 4.6)) - dt
+    if (this.gustT <= 0) {
+      this.gustT = rand(2.6, 5.4) * (1.25 - storm * 0.55)
+      this.gustDir = Math.random() < 0.5 ? -1 : 1
+      this.gustK = 1
+    }
+    this.gustK = Math.max(0, (this.gustK ?? 0) - dt * 0.85)
+    const gust = (this.gustK ?? 0) * storm * 0.20 * (this.gustDir ?? 1)
+    const tRoll = clamp(Math.atan2(hStbd - hPort, 2.6) * rollK + rise * 0.05 + gust, -0.62, 0.62)
+    const tPitch = clamp(-Math.atan2(hBow - hStern, 3.8) * pitchK - rise * 0.03, -0.46, 0.46)
     const sdt = Math.min(dt, 0.05)
     this.boatRollVel = (this.boatRollVel ?? 0) + (-34 * (this.boatRoll ?? 0) - 6.2 * (this.boatRollVel ?? 0) + 34 * tRoll) * sdt
     this.boatRoll = (this.boatRoll ?? 0) + this.boatRollVel * sdt
