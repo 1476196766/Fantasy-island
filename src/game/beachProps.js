@@ -140,3 +140,102 @@ export function createPebbleField(o) {
 
   return group
 }
+
+/* ------------------------------------------------------------
+ *  珊瑚枝（被浪打断、冲上沙滩晒白的那种）
+ * ---------------------------------------------------------- */
+
+/** 晒白 / 褪色的珊瑚色 —— 比水下的珊瑚淡得多，但要比沙色更白，否则看不见 */
+const CORAL_STICK_TONES = ['#fdf9f2', '#fbe9df', '#f8dcd4', '#fdf3e7', '#f7dfe6', '#fce4d3']
+
+/**
+ * 一根珊瑚枝：主枝 + 2~3 个分叉，整体躺在沙面上
+ * @param {number} seed 决定分叉数量与角度，保证预生成的几款形状不一样
+ */
+function coralStickGeo(seed, tone) {
+  const parts = []
+  const H = 0.46 + (seed % 3) * 0.07
+
+  const main = new THREE.CylinderGeometry(0.032, 0.052, H, 6)
+  main.translate(0, H / 2, 0)
+  parts.push(paint(main, tone))
+
+  // 分叉：绕主枝不同高度、不同角度斜出
+  const n = 3 + (seed % 2)
+  for (let i = 0; i < n; i++) {
+    const len = 0.23 + ((seed + i) % 3) * 0.055
+    const br = new THREE.CylinderGeometry(0.017, 0.031, len, 5)
+    br.translate(0, len / 2, 0)                        // 根部对齐原点
+    br.rotateZ(0.62 + (i % 2) * 0.30)                  // 斜向上长出
+    br.rotateY((i / n) * Math.PI * 2 + seed * 0.7)     // 绕主枝分布
+    br.translate(0, H * (0.26 + i * 0.15), 0)
+    parts.push(paint(br, tone))
+  }
+
+  // 顶端一小截更细的梢，避免断口太齐
+  const tip = new THREE.CylinderGeometry(0.014, 0.028, 0.11, 5)
+  tip.translate(0, H + 0.05, 0)
+  parts.push(paint(tip, tone))
+
+  const g = mergeGeometries(parts, false)
+  for (const p of parts) p.dispose()
+  /* 斜插在沙里（约 55°）：完全躺平从低角度看只剩一根白棍，
+   * 分叉全被压平看不见；斜着插既像被浪推倒，又能看出珊瑚的形态。 */
+  g.applyMatrix4(new THREE.Matrix4().makeRotationZ(0.96))
+  g.computeVertexNormals()
+  return g
+}
+
+/**
+ * 在一片沙滩上撒珊瑚枝
+ * @param {object} o { count, cx, cz, rMin, rMax, groundY(x,z), avoid(x,z), scale:[min,max] }
+ */
+export function createCoralStickField(o) {
+  const group = new THREE.Group()
+  group.name = 'coralStickField'
+
+  const count = o.count ?? 24
+  const [sMin, sMax] = o.scale ?? [0.8, 1.6]
+  const geos = []
+  for (let i = 0; i < 6; i++) geos.push(coralStickGeo(i + 1, CORAL_STICK_TONES[i]))
+  const buckets = geos.map((g) => ({ geo: g, list: [] }))
+
+  const total = () => buckets.reduce((n, b) => n + b.list.length, 0)
+  for (let i = 0; i < count * 6 && total() < count; i++) {
+    const a = rand(0, Math.PI * 2)
+    const r = o.rMin + (o.rMax - o.rMin) * Math.random() ** 0.7
+    const x = o.cx + Math.cos(a) * r
+    const z = o.cz + Math.sin(a) * r
+    if (o.avoid && o.avoid(x, z)) continue
+    const y = o.groundY ? o.groundY(x, z) : 0.15
+    if (y == null) continue
+    const s = sMin + (sMax - sMin) * Math.random() ** 0.8
+    buckets[Math.floor(Math.random() * buckets.length)].list.push({
+      x, z,
+      y: y + 0.022 * s,        // 半埋在沙里
+      rx: rand(-0.10, 0.10),
+      ry: rand(Math.PI * 2),
+      rz: rand(-0.10, 0.10),
+      s,
+    })
+  }
+
+  const mat = new THREE.MeshStandardMaterial({
+    vertexColors: true, roughness: 0.74, metalness: 0.0, flatShading: true,
+  })
+  for (const b of buckets) {
+    if (!b.list.length) { b.geo.dispose(); continue }
+    const im = new THREE.InstancedMesh(b.geo, mat, b.list.length)
+    b.list.forEach((it, i) => {
+      _dummy.position.set(it.x, it.y, it.z)
+      _dummy.rotation.set(it.rx, it.ry, it.rz)
+      _dummy.scale.setScalar(it.s)
+      _dummy.updateMatrix()
+      im.setMatrixAt(i, _dummy.matrix)
+    })
+    im.instanceMatrix.needsUpdate = true
+    group.add(im)
+  }
+
+  return group
+}

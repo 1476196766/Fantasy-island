@@ -17,7 +17,7 @@ import {
   audioDebug,
 } from './audio.js'
 import { createShellField } from './shells.js'
-import { createPebbleField } from './beachProps.js'
+import { createPebbleField, createCoralStickField } from './beachProps.js'
 import { BOAT_LEN, BOAT_HALF_W } from './boat.js'
 import { makePalm, makeSeagrassGeo, makeKelpGeo, getPalmMaterial, getBroadleafMaterial } from './flora.js'
 import { createShopVilla } from './villa.js'
@@ -2432,6 +2432,25 @@ export function createOcean(scene) {
       scale: [0.10, 0.40],
     })
     scene.add(pebbles)
+  }
+
+  // ==================== 家岛沙滩：珊瑚枝 ====================
+  {
+    // 被浪打断冲上来的珊瑚枝，多半聚在水线附近
+    const coralSticks = createCoralStickField({
+      count: 42,
+      cx: HOME.x,
+      cz: HOME.z,
+      rMin: 23,
+      rMax: 34.6,
+      groundY: (x, z) => groundY(x, z),
+      avoid: (x, z) => {
+        const l = homeIsland.toLocal(x, z)
+        return Math.abs(l.x) < 2.4 && l.z < 4.5
+      },
+      scale: [0.85, 1.7],
+    })
+    scene.add(coralSticks)
   }
 
   // ==================== 粉色章鱼（纯装饰，不可捕捞） ====================
