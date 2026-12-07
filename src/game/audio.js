@@ -140,10 +140,42 @@ export function setWaveLevel(v) {
   if (waveLP) waveLP.frequency.setTargetAtTime(820 - k * 320, c.currentTime, 0.6)
 }
 
-/** 风暴时雨 + 浪一起变响 */
+/* ------------------------------------------------------------
+ *  海啸前的「压迫感」：极低频轰鸣（听不清方向，但胸口发闷）
+ *  单独一条链路，随风暴强度淡入，海啸过去再淡出
+ * ---------------------------------------------------------- */
+let dreadOsc = null
+let dreadGain = null
+
+export function setDread(v) {
+  const c = ac()
+  if (!c) return
+  const k = Math.max(0, Math.min(1, v))
+  if (!dreadOsc) {
+    dreadOsc = c.createOscillator()
+    dreadOsc.type = 'sine'
+    dreadOsc.frequency.value = 41
+    // 缓慢的颤音：像远处有什么东西在挪动，而不是一条死板的电子嗡声
+    const lfo = c.createOscillator()
+    lfo.frequency.value = 0.11
+    const lg = c.createGain()
+    lg.gain.value = 7
+    lfo.connect(lg)
+    lg.connect(dreadOsc.frequency)
+    lfo.start()
+    dreadGain = c.createGain()
+    dreadGain.gain.value = 0
+    dreadOsc.connect(dreadGain).connect(c.destination)
+    dreadOsc.start()
+  }
+  dreadGain.gain.setTargetAtTime(k * 0.085, c.currentTime, 1.4)
+}
+
+/** 风暴时雨 + 浪 + 低频轰鸣一起变响 */
 export function setStormAudio(v) {
   setRainLevel(v)
   setWaveLevel(v * 0.9)
+  setDread(v)
 }
 
 /* ------------------------------------------------------------
