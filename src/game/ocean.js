@@ -118,8 +118,6 @@ export function createOcean(scene) {
   let shopPosOut = null
   // 商店别墅的矩形占地（人物步行时用来挡墙，避免穿模）
   let shopBoxOut = null
-  // 沙滩上的螃蟹（每帧横着爬）
-  let crabList = []
   // 石子小路中线（[x, z] 点列），椰树 / 遮阳伞布置时要避开
   let pathXZ = null
   function distToPathPt(x, z) {
@@ -1767,24 +1765,6 @@ export function createOcean(scene) {
     }
     // 珊瑚微摆
     for (const m of swayMaterials) m.userData.uTime.value = time
-    // 沙滩螃蟹：绕着岛心横着爬，偶尔停下晃螯
-    for (let i = 0; i < crabList.length; i++) {
-      const c = crabList[i]
-      const u = c.userData
-      if (u.wait > 0) {
-        u.wait -= dt
-        c.position.y = 0.2 + Math.sin(time * 2.2 + u.bob) * 0.012
-        continue
-      }
-      u.ang += u.dir * (u.spd / u.r) * dt
-      if (Math.random() < dt * 0.22) u.wait = rand(0.5, 2.0)
-      const rr = u.r + Math.sin(time * 0.7 + u.bob) * 0.7
-      c.position.x = ISLAND_POS.x + Math.cos(u.ang) * rr
-      c.position.z = ISLAND_POS.z + Math.sin(u.ang) * rr
-      // 横着走：身体朝向岛心方向，切线方向是行进方向
-      c.rotation.y = Math.PI / 2 - u.ang
-      c.position.y = 0.2 + Math.abs(Math.sin(time * 8 + u.bob)) * 0.03
-    }
     // 水下光斑呼吸
     for (let i = 0; i < godRays.length; i++) {
       godRays[i].material.opacity = godRays[i].userData.base * (0.75 + 0.25 * Math.sin(time * 0.5 + i))
@@ -2209,67 +2189,6 @@ export function createOcean(scene) {
         }
       }
 
-      // ---------- 沙滩上的螃蟹（横着走，走近会加速逃跑） ----------
-      {
-        const crabs = []
-        const makeCrab = () => {
-          const grp = new THREE.Group()
-          const shellCol = pick(['#e2563d', '#ef7a3f', '#d94a4a', '#f0874b'])
-          const shellMat = new THREE.MeshStandardMaterial({ color: shellCol, roughness: 0.55 })
-          const legMat = new THREE.MeshStandardMaterial({ color: '#c2492f', roughness: 0.62 })
-          const body = new THREE.Mesh(new THREE.SphereGeometry(0.34, 10, 8), shellMat)
-          body.scale.set(1.3, 0.6, 1.0)
-          body.position.y = 0.28
-          grp.add(body)
-          for (const s of [1, -1]) {
-            const stalk = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.04, 0.18, 5), shellMat)
-            stalk.position.set(s * 0.13, 0.48, 0.16)
-            grp.add(stalk)
-            const eye = new THREE.Mesh(
-              new THREE.SphereGeometry(0.06, 7, 5),
-              new THREE.MeshStandardMaterial({ color: '#1c1f26', roughness: 0.3 })
-            )
-            eye.position.set(s * 0.13, 0.58, 0.17)
-            grp.add(eye)
-            // 螯
-            const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 0.2, 5), legMat)
-            arm.position.set(s * 0.34, 0.28, 0.2)
-            arm.rotation.z = s * 0.9
-            grp.add(arm)
-            const claw = new THREE.Mesh(new THREE.SphereGeometry(0.12, 7, 5), shellMat)
-            claw.scale.set(1, 0.66, 1.35)
-            claw.position.set(s * 0.5, 0.24, 0.3)
-            grp.add(claw)
-            // 4 条腿
-            for (let i = 0; i < 4; i++) {
-              const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.034, 0.34, 4), legMat)
-              leg.position.set(s * 0.3, 0.2, -0.12 + i * 0.11)
-              leg.rotation.z = s * 0.95
-              grp.add(leg)
-            }
-          }
-          return grp
-        }
-        for (let i = 0; i < 8; i++) {
-          const c = makeCrab()
-          const a = rand(Math.PI * 2)
-          const r = rand(12, 30)
-          c.position.set(ISLAND_POS.x + Math.cos(a) * r, 0.2, ISLAND_POS.z + Math.sin(a) * r)
-          c.rotation.y = rand(Math.PI * 2)
-          c.userData = {
-            ang: a,
-            r,
-            dir: Math.random() < 0.5 ? 1 : -1,
-            spd: rand(1.3, 2.6),
-            wait: rand(0, 2.5),
-            bob: rand(0, Math.PI * 2),
-          }
-          islandGroup.add(c)
-          crabs.push(c)
-        }
-        crabList = crabs
-      }
-
       // ---------- 石子小路：从沙滩水线一路铺到商店门口 ----------
       {
         // 沙滩表面高度（复刻 beach 的起伏公式，石子才不会浮空或陷进沙里）
@@ -2504,6 +2423,22 @@ export function createOcean(scene) {
       scale: [0.85, 1.7],
     })
     scene.add(coralSticks)
+  }
+
+  // ==================== 商店岛沙滩：小螃蟹 ====================
+  {
+    const crabs = createCrabField({
+      count: 10,
+      cx: ISLAND_POS.x,
+      cz: ISLAND_POS.z,
+      rMin: 19.5,
+      rMax: 33,
+      groundY: (x, z) => groundY(x, z),
+      avoid: (x, z) => distToPathPt(x, z) < 2.4,
+      walkRatio: 0.75,
+    })
+    scene.add(crabs)
+    crabFields.push(crabs)
   }
 
   // ==================== 粉色章鱼（纯装饰，不可捕捞） ====================
