@@ -9,9 +9,12 @@
 import * as THREE from 'three'
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js'
 
-export const HERO_URL = '/models/Running.fbx'
+/* 用 BASE_URL 拼接，避免作品被托管在子路径时 404 */
+const MODEL_BASE = `${import.meta.env.BASE_URL}models/`
+
+export const HERO_URL = `${MODEL_BASE}Running.fbx`
 /** 模型内嵌贴图的备份（内嵌解析失败时用），与 FBX 里的 BaseColor 同一张 */
-export const HERO_TEX = '/models/Textures/hero_basecolor.jpg'
+export const HERO_TEX = `${MODEL_BASE}Textures/hero_basecolor.jpg`
 
 /**
  * 人物贴图的渲染参数。

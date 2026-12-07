@@ -2998,14 +2998,17 @@ export class FishingGame {
     const loader = new GLTFLoader()
     // 小船改用程序化木渔船（boat.js）。外部 GLB 划艇的 colormap 贴图一旦丢失
     // 就只剩一块纯蓝灰的块状体，在镜头里像个“蓝色团块”，观感远不如手工木船。
+    /* 资源路径统一用 BASE_URL 拼接：托管平台可能把作品放在子路径下，
+     * 写死 '/models/' 会导致 404。vite 的 base 已设为 './'。 */
+    const modelBase = `${import.meta.env.BASE_URL}models/`
     try {
-      await this.ocean.loadEnvironment(loader, '/models/')
+      await this.ocean.loadEnvironment(loader, modelBase)
     } catch (e) {
       console.warn('环境模型加载失败，保留程序化环境:', e)
     }
     // 鲨鱼：换成带骨骼动画的真实模型（CC0），程序化外形只作兜底
     try {
-      const gltf = await loader.loadAsync('/models/shark.glb')
+      const gltf = await loader.loadAsync(`${modelBase}shark.glb`)
       for (const sh of this.sharks) sh.useModel(gltf)
       console.log('[engine] 鲨鱼模型已启用:', gltf.animations.map((a) => a.name).join(', '))
     } catch (e) {
