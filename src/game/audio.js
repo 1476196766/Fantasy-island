@@ -304,6 +304,57 @@ export function gullCry() {
 }
 
 /* ------------------------------------------------------------
+ *  海鸥哀鸣：风暴前的鸟不再「叽呀」地叫，而是拖长、往下滑的悲鸣
+ *  音色比普通叫声更低更闷，带 5~7Hz 的颤音
+ * ---------------------------------------------------------- */
+export function gullCrySad() {
+  const c = ac()
+  if (!c) return
+  const n = 2 + Math.floor(Math.random() * 2)
+  const pan = c.createStereoPanner ? c.createStereoPanner() : null
+  if (pan) {
+    pan.pan.value = (Math.random() * 2 - 1) * 0.8
+    pan.connect(c.destination)
+  }
+  let at = c.currentTime + 0.05
+  for (let i = 0; i < n; i++) {
+    const dur = 0.55 + Math.random() * 0.45
+    const base = 820 + Math.random() * 240
+    const osc = c.createOscillator()
+    osc.type = 'sawtooth'
+    // 先微微上扬，再一路滑下去 —— 哀鸣的关键就是这条下滑线
+    osc.frequency.setValueAtTime(base, at)
+    osc.frequency.linearRampToValueAtTime(base * 1.06, at + dur * 0.18)
+    osc.frequency.exponentialRampToValueAtTime(base * 0.52, at + dur)
+    // 颤音：鸟在风里叫不稳
+    const vib = c.createOscillator()
+    vib.frequency.value = 5.2 + Math.random() * 2.2
+    const vg = c.createGain()
+    vg.gain.value = 13
+    vib.connect(vg)
+    vg.connect(osc.frequency)
+    vib.start(at)
+    vib.stop(at + dur + 0.05)
+    const bp = c.createBiquadFilter()
+    bp.type = 'bandpass'
+    bp.frequency.value = 1350
+    bp.Q.value = 2.6
+    const lp = c.createBiquadFilter()
+    lp.type = 'lowpass'
+    lp.frequency.value = 2500
+    const g = c.createGain()
+    g.gain.setValueAtTime(0.0001, at)
+    g.gain.exponentialRampToValueAtTime(0.032, at + 0.09)
+    g.gain.exponentialRampToValueAtTime(0.0008, at + dur)
+    osc.connect(bp).connect(lp).connect(g)
+    g.connect(pan || c.destination)
+    osc.start(at)
+    osc.stop(at + dur + 0.02)
+    at += dur + 0.25 + Math.random() * 0.3
+  }
+}
+
+/* ------------------------------------------------------------
  *  鲸鱼：低频长鸣（缓慢上滑再落下 + 微颤 + 一点回声）
  * ---------------------------------------------------------- */
 export function whaleSong() {

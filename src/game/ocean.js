@@ -13,7 +13,7 @@ import { rand, randInt, pick, makeSandTexture, clamp } from './utils.js'
 import { createSea, createSeabedMaterial, createShoal, getWaveHeight, setStormK as setWaterStorm } from './water.js'
 import {
   thunder, setRainLevel, unlockAudio, tsunamiRoar,
-  startAmbience, setStormAudio, setWaveLevel, gullCry, whaleSong, waveCrash,
+  startAmbience, setStormAudio, setWaveLevel, gullCry, gullCrySad, whaleSong, waveCrash,
   audioDebug,
 } from './audio.js'
 import { createShellField } from './shells.js'
@@ -1814,9 +1814,15 @@ export function createOcean(scene) {
     // ---------- 环境音调度：海鸥偶尔叫，鲸鱼偶尔唱 ----------
     gullTimer -= dt
     if (gullTimer <= 0) {
-      // 风暴天海鸥躲起来了，叫得少
-      if (stormK < 0.5) gullCry()
-      gullTimer = rand(8, 20) * (1 + stormK * 1.6)
+      /* 风暴天海鸥不躲，反而叫得更惨：天越黑，声音越长、越往下掉。
+         半强度以上换成「哀鸣」，这是海啸前最直接的生物预警。 */
+      if (stormK < 0.5) {
+        gullCry()
+        gullTimer = rand(8, 20) * (1 + stormK * 1.6)
+      } else {
+        gullCrySad()
+        gullTimer = rand(5, 11) * (1 + stormK * 0.8)
+      }
     }
     whaleTimer -= dt
     if (whaleTimer <= 0) {
