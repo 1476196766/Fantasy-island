@@ -171,11 +171,99 @@ export function setDread(v) {
   dreadGain.gain.setTargetAtTime(k * 0.085, c.currentTime, 1.4)
 }
 
-/** 风暴时雨 + 浪 + 低频轰鸣一起变响 */
+/* ------------------------------------------------------------
+ *  海水翻滚：一整片海在搅动，不是单次拍岸
+ *  低频涌动 + 一层泡沫嘶声，用 0.33Hz 的 LFO 让它一阵一阵地推
+ * ---------------------------------------------------------- */
+let surfNode = null
+let surfGain = null
+let surfHissGain = null
+
+export function setSurfRoll(v) {
+  const c = ac()
+  if (!c) return
+  const k = Math.max(0, Math.min(1, v))
+  // 晴天不要为了一个静音层去建 3 秒的缓冲区
+  if (!surfNode && k < 0.01) return
+  if (!surfNode) {
+    const len = c.sampleRate * 3
+    const buf = c.createBuffer(1, len, c.sampleRate)
+    const d = buf.getChannelData(0)
+    let last = 0
+    for (let i = 0; i < len; i++) {
+      const w = Math.random() * 2 - 1
+      last = last * 0.94 + w * 0.06          // 比雨声更厚，像整片水体在翻
+      d[i] = last * 3.2
+    }
+    surfNode = c.createBufferSource()
+    surfNode.buffer = buf
+    surfNode.loop = true
+    // 低频涌动
+    const lp = c.createBiquadFilter()
+    lp.type = 'lowpass'
+    lp.frequency.value = 430
+    lp.Q.value = 0.7
+    surfGain = c.createGain()
+    surfGain.gain.value = 0
+    surfNode.connect(lp).connect(surfGain).connect(c.destination)
+    // 浪尖翻白时的泡沫嘶声
+    const bp = c.createBiquadFilter()
+    bp.type = 'bandpass'
+    bp.frequency.value = 1500
+    bp.Q.value = 0.6
+    surfHissGain = c.createGain()
+    surfHissGain.gain.value = 0
+    surfNode.connect(bp).connect(surfHissGain).connect(c.destination)
+    // 缓慢起伏：浪一阵一阵地压过来，而不是一条死板的噪声
+    const lfo = c.createOscillator()
+    lfo.frequency.value = 0.33
+    const lg = c.createGain()
+    lg.gain.value = 0.05
+    lfo.connect(lg)
+    lg.connect(surfGain.gain)
+    lfo.start()
+    surfNode.start()
+  }
+  surfGain.gain.setTargetAtTime(0.11 * k, c.currentTime, 0.9)
+  surfHissGain.gain.setTargetAtTime(0.055 * k * k, c.currentTime, 0.9)
+}
+
+/** 海啸登陆：一整面水墙压过来的轰鸣，4 秒冲上来、5 秒退去 */
+export function tsunamiRoar() {
+  const c = ac()
+  if (!c) return
+  const dur = 9
+  const buf = c.createBuffer(1, Math.floor(c.sampleRate * dur), c.sampleRate)
+  const d = buf.getChannelData(0)
+  let last = 0
+  for (let i = 0; i < d.length; i++) {
+    const t = i / c.sampleRate
+    const w = Math.random() * 2 - 1
+    last = last * 0.985 + w * 0.015
+    // 主包络：先顶上来再退；5.2 秒处再补一次余涌
+    const env =
+      Math.min(1, t / 3.2) * Math.exp(-Math.max(0, t - 3.6) * 0.55) +
+      Math.exp(-Math.abs(t - 5.2) * 1.1) * 0.35
+    d[i] = (last * 9 + w * 0.22) * env
+  }
+  const src = c.createBufferSource()
+  src.buffer = buf
+  const lp = c.createBiquadFilter()
+  lp.type = 'lowpass'
+  lp.frequency.setValueAtTime(900, c.currentTime)
+  lp.frequency.linearRampToValueAtTime(180, c.currentTime + dur)
+  const g = c.createGain()
+  g.gain.value = 0.5
+  src.connect(lp).connect(g).connect(c.destination)
+  src.start()
+}
+
+/** 风暴时雨 + 浪 + 低频轰鸣 + 海水翻滚一起变响 */
 export function setStormAudio(v) {
   setRainLevel(v)
   setWaveLevel(v * 0.9)
   setDread(v)
+  setSurfRoll(v)
 }
 
 /* ------------------------------------------------------------

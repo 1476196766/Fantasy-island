@@ -12,7 +12,7 @@ import { OCEAN, SKY, SEA, ISLAND } from './config.js'
 import { rand, randInt, pick, makeSandTexture, clamp } from './utils.js'
 import { createSea, createSeabedMaterial, createShoal, getWaveHeight, setStormK as setWaterStorm } from './water.js'
 import {
-  thunder, setRainLevel, unlockAudio,
+  thunder, setRainLevel, unlockAudio, tsunamiRoar,
   startAmbience, setStormAudio, setWaveLevel, gullCry, whaleSong, waveCrash,
   audioDebug,
 } from './audio.js'
@@ -1742,6 +1742,8 @@ export function createOcean(scene) {
   /** 海啸登陆瞬间：巨浪墙压向岛屿 */
   function startTsunami(dir) {
     spawnWaveWall(dir)
+    // 整面水墙压过来的轰鸣，和视觉上的巨浪同步
+    tsunamiRoar()
   }
   function endTsunami() {
     stormTarget = 0
