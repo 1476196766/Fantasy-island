@@ -2491,6 +2491,21 @@ export function createOcean(scene) {
     scene.add(pebbles)
   }
 
+  // ==================== 商店岛沙滩：珊瑚枝 ====================
+  {
+    const coralSticks = createCoralStickField({
+      count: 34,
+      cx: ISLAND_POS.x,
+      cz: ISLAND_POS.z,
+      rMin: 23,
+      rMax: 34.5,
+      groundY: (x, z) => groundY(x, z),
+      avoid: (x, z) => distToPathPt(x, z) < 2.6,
+      scale: [0.85, 1.7],
+    })
+    scene.add(coralSticks)
+  }
+
   // ==================== 粉色章鱼（纯装饰，不可捕捞） ====================
   {
     const spots = [
