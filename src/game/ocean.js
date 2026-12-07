@@ -17,6 +17,7 @@ import {
   audioDebug,
 } from './audio.js'
 import { createShellField } from './shells.js'
+import { createPebbleField } from './beachProps.js'
 import { BOAT_LEN, BOAT_HALF_W } from './boat.js'
 import { makePalm, makeSeagrassGeo, makeKelpGeo, getPalmMaterial, getBroadleafMaterial } from './flora.js'
 import { createShopVilla } from './villa.js'
@@ -2412,6 +2413,25 @@ export function createOcean(scene) {
       groundY: (x, z) => groundY(x, z),
     })
     scene.add(homeShells)
+  }
+
+  // ==================== 家岛沙滩：小石块 ====================
+  {
+    // 撒在草坪（19.6）以外的沙地上，避开从水线通往院门的石板路
+    const pebbles = createPebbleField({
+      count: 132,
+      cx: HOME.x,
+      cz: HOME.z,
+      rMin: 20.6,
+      rMax: 34.2,
+      groundY: (x, z) => groundY(x, z),
+      avoid: (x, z) => {
+        const l = homeIsland.toLocal(x, z)
+        return Math.abs(l.x) < 3.0 && l.z < 4.5
+      },
+      scale: [0.10, 0.40],
+    })
+    scene.add(pebbles)
   }
 
   // ==================== 粉色章鱼（纯装饰，不可捕捞） ====================
