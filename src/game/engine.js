@@ -53,30 +53,33 @@ const FISH_HUBS = [
 
 /** 单条自由游的鱼（按种类） */
 const FISH_SPAWN_PLAN = {
-  clown: 34, tang: 34, yellow: 34, butterfly: 28, purple: 28, cyan: 28, pink: 26,
-  angel: 26, parrot: 26, koi: 24, rainbow: 24,
-  grouper: 18, tuna: 16, bluefish: 18, shark: 12, golden: 8,
+  clown: 43, tang: 43, yellow: 43, butterfly: 35, purple: 35, cyan: 35, pink: 33,
+  angel: 33, parrot: 33, koi: 30, rainbow: 30,
+  grouper: 23, tuna: 20, bluefish: 23, shark: 15, golden: 10,
 }
 
 /** 鱼群：[种类, 数量, 中心x, 中心z] */
 const FISH_SCHOOL_PLAN = [
-  ['clown', 46, -60, 40], ['tang', 42, 70, -30], ['yellow', 48, -30, -80],
-  ['cyan', 40, 40, 60], ['butterfly', 34, -80, 20], ['purple', 30, 60, -60],
-  ['angel', 30, 90, 60], ['parrot', 30, -90, -50], ['koi', 26, 50, 90],
-  ['rainbow', 26, -40, 100],
+  ['clown', 52, -60, 40], ['tang', 47, 70, -30], ['yellow', 54, -30, -80],
+  ['cyan', 45, 40, 60], ['butterfly', 38, -80, 20], ['purple', 34, 60, -60],
+  ['angel', 34, 90, 60], ['parrot', 34, -90, -50], ['koi', 29, 50, 90],
+  ['rainbow', 29, -40, 100],
   // 出生点周围再补几群，开局视野里就有鱼群掠过
-  ['clown', 40, 12, 26], ['yellow', 38, -22, -18], ['cyan', 34, 24, -24],
+  ['clown', 45, 12, 26], ['yellow', 43, -22, -18], ['cyan', 38, 24, -24],
   // 家的周围（数量和商店岛一个量级）
-  ['clown', 42, -128, -20], ['tang', 40, -108, -48], ['yellow', 40, -100, -6],
-  ['butterfly', 34, -140, -40], ['cyan', 36, -114, -74], ['parrot', 30, -130, -8],
-  ['angel', 28, -96, -60], ['koi', 26, -150, -22],
+  ['clown', 47, -128, -20], ['tang', 45, -108, -48], ['yellow', 45, -100, -6],
+  ['butterfly', 38, -140, -40], ['cyan', 40, -114, -74], ['parrot', 34, -130, -8],
+  ['angel', 31, -96, -60], ['koi', 29, -150, -22],
   // 两岛之间的航道，保证路上也有鱼
-  ['rainbow', 28, -62, 40], ['grouper', 24, -88, 66], ['bluefish', 26, -36, 78],
-  ['purple', 32, -70, 20], ['clown', 34, -46, 54],
+  ['rainbow', 31, -62, 40], ['grouper', 27, -88, 66], ['bluefish', 29, -36, 78],
+  ['purple', 36, -70, 20], ['clown', 38, -46, 54],
   // 补给：让海面到处都有鱼影，而不是只有几个「鱼点」
-  ['butterfly', 30, 60, 100], ['cyan', 34, -60, -100], ['tang', 34, 0, -60],
-  ['clown', 36, 80, 20], ['angel', 28, 30, 110], ['koi', 24, -20, 150],
-  ['grouper', 22, 120, -20], ['rainbow', 26, -30, 40],
+  ['butterfly', 34, 60, 100], ['cyan', 38, -60, -100], ['tang', 38, 0, -60],
+  ['clown', 40, 80, 20], ['angel', 31, 30, 110], ['koi', 27, -20, 150],
+  ['grouper', 25, 120, -20], ['rainbow', 29, -30, 40],
+  // 外海：跑远了也不至于空荡荡
+  ['clown', 38, 150, 40], ['tang', 36, -160, 90], ['yellow', 34, 100, -140],
+  ['cyan', 34, -40, -170], ['butterfly', 32, 20, 170], ['purple', 30, 180, -80],
 ]
 
 /** 海啸过后涌进来的“大群”（额外加的鱼群，第二天天亮就会散去） */
@@ -84,6 +87,12 @@ const FISH_BLOOM_PLAN = [
   ['tang', 46, 20, 60], ['cyan', 44, -70, -60], ['yellow', 42, 70, 40],
   ['koi', 30, -30, 20], ['parrot', 34, 100, -40], ['grouper', 26, -110, 40],
   ['rainbow', 28, 40, -90], ['bluefish', 28, -60, 90],
+]
+
+/** 天刚亮时涌上来的“晨间鱼潮”（天亮刷新时额外叠一层，当天有效） */
+const FISH_DAWN_PLAN = [
+  ['clown', 40, 10, 90], ['tang', 38, -70, 70], ['yellow', 36, 80, -50],
+  ['cyan', 36, -40, -70], ['butterfly', 32, 40, 30], ['rainbow', 30, -110, 0],
 ]
 
 /** 画面分级：饱和度 / 冷暖分离 / 暗角（让画面更像电影镜头） */
@@ -325,7 +334,7 @@ export class FishingGame {
     // 鱼群的三个分布中心：商店岛、家、两岛之间的航道
     // （用户要求：家门口和商店岛周围鱼一样多，途中也要有鱼）
     this.fishHubs = FISH_HUBS
-    this.fishBloomSchools = []      // 海啸过后额外涌进来的鱼群
+    this.fishSurgeSchools = []      // 额外涌进来的鱼群（晨间潮 / 海啸潮），天亮时全部散去
     this.fishDay = 0                // 已经刷新过几轮鱼群
     // ----- 单条鱼（集中在船附近 100m，开局就能看到成群的热带鱼） -----
     for (const t of FISH_TYPES) {
@@ -510,41 +519,41 @@ export class FishingGame {
 
   // ==================== 鱼群生态 ====================
 
-  /** 新建一个鱼群并登记进鱼池（bloom = 海啸过后的临时鱼群） */
-  addSchool(id, count, cx, cz, bloom = false) {
+  /** 新建一个鱼群并登记进鱼池（surge = 额外涌进来的临时鱼群） */
+  addSchool(id, count, cx, cz, surge = false) {
     const type = FISH_TYPES.find((x) => x.id === id)
     if (!type) return null
     const sc = new FishSchool(type, count, this.floorTop, cx, cz)
-    sc.isBloom = bloom
+    sc.isSurge = surge
     this.scene.add(sc.group)
     this.schools.push(sc)
     this.fish.push(...sc.fish)
-    if (bloom) this.fishBloomSchools.push(sc)
+    if (surge) this.fishSurgeSchools.push(sc)
     return sc
   }
 
-  /** 海啸过后的临时鱼群散去（第二天天亮时调用） */
-  clearFishBloom() {
-    if (!this.fishBloomSchools || !this.fishBloomSchools.length) return
-    for (const sc of this.fishBloomSchools) {
+  /** 临时鱼潮散去（第二天天亮时调用） */
+  clearFishSurge() {
+    if (!this.fishSurgeSchools || !this.fishSurgeSchools.length) return
+    for (const sc of this.fishSurgeSchools) {
       this.scene.remove(sc.group)
       const set = new Set(sc.fish)
       this.fish = this.fish.filter((f) => !set.has(f))
       this.schools = this.schools.filter((s) => s !== sc)
     }
-    this.fishBloomSchools = []
+    this.fishSurgeSchools = []
   }
 
   /**
    * 刷新鱼群 —— 每过完一天（天亮）整片海换一批鱼
    * 1) 被捞光的鱼全部复位，不会出现“最后没鱼可捕”
    * 2) 鱼群换到新的巡游轨道（中心 / 半径 / 角度全部重抽）
-   * 3) 海啸过后多出来的鱼群在这一刻散去，回到基础编成
-   * 4) 传 bloom=true 时，在基础编成上再叠一层“海啸鱼潮”
+   * 3) 之前的临时鱼潮（晨间 / 海啸）在这一刻散去，回到基础编成
+   * 4) bloom=true 叠“海啸鱼潮”，dawn=true 叠“晨间鱼潮”
    */
-  refreshFishPool({ bloom = false } = {}) {
+  refreshFishPool({ bloom = false, dawn = false } = {}) {
     this.fishDay = (this.fishDay || 0) + 1
-    this.clearFishBloom()
+    this.clearFishSurge()
 
     // 1) 全池复位（自由鱼 + 群内鱼）
     this.fish.forEach((f, i) => {
@@ -578,18 +587,39 @@ export class FishingGame {
       if (!c.group.parent) this.scene.add(c.group)
     }
 
-    // 4) 海啸过后的鱼潮
+    // 4) 临时鱼潮（海啸 / 晨间）
+    //    先记下基础编成容量，再叠鱼潮：补充逻辑以基础量为准，
+    //    否则鱼潮散去后会一直按多出来的数量补鱼，越补越多。
+    this.fishCap = this.fish.length
     if (bloom) this.spawnFishBloom(true)
+    if (dawn) this.spawnDawnSurge(true)
+  }
+
+  /** 按编成表往海里加一批临时鱼群（同一种鱼潮只加一次） */
+  spawnSurge(plan, kind, silent, msg) {
+    if (!this.fishSurgeSchools) this.fishSurgeSchools = []
+    if (this.fishSurgeSchools.some((s) => s.surgeKind === kind)) return
+    for (const [id, count, cx, cz] of plan) {
+      const sc = this.addSchool(id, count, cx, cz, true)
+      if (sc) sc.surgeKind = kind
+    }
+    if (!silent && msg) this.hooks.toast?.(msg, 'success')
   }
 
   /** 海啸退去 → 鱼群涌进来（加成，直到第二天天亮） */
   spawnFishBloom(silent = false) {
-    if (!this.fishBloomSchools) this.fishBloomSchools = []
-    if (this.fishBloomSchools.length) return
-    for (const [id, count, cx, cz] of FISH_BLOOM_PLAN) {
-      this.addSchool(id, count, cx, cz, true)
-    }
-    if (!silent) this.hooks.toast?.('🐟 海啸把深海的鱼都卷了上来，海里的鱼更多了', 'success')
+    this.spawnSurge(
+      FISH_BLOOM_PLAN, 'tsunami', silent,
+      '🐟 海啸把深海的鱼都卷了上来，海里的鱼更多了'
+    )
+  }
+
+  /** 天刚亮 → 清晨鱼群涌上来（加成，当天有效） */
+  spawnDawnSurge(silent = false) {
+    this.spawnSurge(
+      FISH_DAWN_PLAN, 'dawn', silent,
+      '🌅 清晨的鱼群涌了上来，趁现在多撒几网'
+    )
   }
 
   // ==================== 输入 ====================
@@ -901,9 +931,10 @@ export class FishingGame {
         this.rollTsunamiAt()
       }
       if (before === 'night') {
-        // 天亮 = 鱼群刷新：捞走的鱼全部复位，鱼群换一条巡游轨道
-        this.refreshFishPool()
-        this.hooks.toast?.('🌅 天亮了，新的一天开始了，海里换了一批鱼群', 'info')
+        // 天亮 = 鱼群刷新：捞走的鱼全部复位，鱼群换一条巡游轨道，
+        // 并且额外涌进来一批「晨间鱼潮」，清晨是最好下网的时候。
+        this.refreshFishPool({ dawn: true })
+        this.hooks.toast?.('🌅 天亮了，清晨的鱼群涌了上来，海里格外热闹', 'info')
         this.hooks.onDayStart?.()
       }
     }
@@ -1284,8 +1315,8 @@ export class FishingGame {
       this.rodGroup.visible = false
       this.netAnim = null
     }
-    // 海啸鱼潮清掉，重新开始回到基础编成
-    this.clearFishBloom()
+    // 临时鱼潮清掉，重新开始回到基础编成
+    this.clearFishSurge()
     for (const f of this.fish) {
       if (f.captured) {
         if (f.inSchool) {
@@ -2488,7 +2519,9 @@ export class FishingGame {
     this.ambientAccum -= dt
     if (this.ambientAccum <= 0) {
       this.ambientAccum = rand(1.5, 2.5)
-      if (this.fish.length < 480) {
+      /* 上限跟着基础编成走：以前写死 480，比实际鱼数（1900+）小得多，
+       * 等于这段补充逻辑从来没执行过。改成 fishCap 后才真正生效。 */
+      if (this.fish.length < (this.fishCap || 480)) {
         const type = FISH_TYPES[randInt(0, FISH_TYPES.length - 1)]
         const f = new Fish(type)
         const a = rand(Math.PI * 2)
@@ -2809,7 +2842,7 @@ export class FishingGame {
       }
     }
     this.baitSpawnAccum -= dt
-    if (this.baitSpawnAccum <= 0 && this.fish.length < 380) {
+    if (this.baitSpawnAccum <= 0 && this.fish.length < (this.fishCap || 380)) {
       this.baitSpawnAccum = rand(0.8, 1.7)
       const type = FISH_TYPES[randInt(0, 6)]
       const f = new Fish(type)
