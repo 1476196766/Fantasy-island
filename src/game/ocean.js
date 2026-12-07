@@ -17,7 +17,7 @@ import {
   audioDebug,
 } from './audio.js'
 import { createShellField } from './shells.js'
-import { createPebbleField, createCoralStickField } from './beachProps.js'
+import { createPebbleField, createCoralStickField, createCrabField } from './beachProps.js'
 import { BOAT_LEN, BOAT_HALF_W } from './boat.js'
 import { makePalm, makeSeagrassGeo, makeKelpGeo, getPalmMaterial, getBroadleafMaterial } from './flora.js'
 import { createShopVilla } from './villa.js'
@@ -1038,6 +1038,7 @@ export function createOcean(scene) {
   let homeIsland = null
   const homePlayerPos = new THREE.Vector3(0, 0, 0)
   const octopuses = []
+  const crabFields = []   // 两座岛沙滩上的螃蟹群（每帧要驱动爬行动画）
   scene.add(islandGroup)
 
   const beachSandMat = new THREE.MeshStandardMaterial({
@@ -1812,6 +1813,9 @@ export function createOcean(scene) {
     // 粉红章鱼：装饰物，缓慢摆腕
     for (const oc of octopuses) oc.update(dt, time)
 
+    // 沙滩螃蟹：横着爬 + 摆腿
+    for (const cf of crabFields) cf.userData.update?.(dt, time)
+
     // ---------- 环境音调度：海鸥偶尔叫，鲸鱼偶尔唱 ----------
     gullTimer -= dt
     if (gullTimer <= 0) {
@@ -2423,7 +2427,7 @@ export function createOcean(scene) {
       cx: HOME.x,
       cz: HOME.z,
       rMin: 20.6,
-      rMax: 34.2,
+      rMax: 32.5,
       groundY: (x, z) => groundY(x, z),
       avoid: (x, z) => {
         const l = homeIsland.toLocal(x, z)
@@ -2442,7 +2446,7 @@ export function createOcean(scene) {
       cx: HOME.x,
       cz: HOME.z,
       rMin: 23,
-      rMax: 34.6,
+      rMax: 32.5,
       groundY: (x, z) => groundY(x, z),
       avoid: (x, z) => {
         const l = homeIsland.toLocal(x, z)
@@ -2451,6 +2455,25 @@ export function createOcean(scene) {
       scale: [0.85, 1.7],
     })
     scene.add(coralSticks)
+  }
+
+  // ==================== 家岛沙滩：小螃蟹 ====================
+  {
+    const crabs = createCrabField({
+      count: 8,
+      cx: HOME.x,
+      cz: HOME.z,
+      rMin: 22.5,
+      rMax: 31.5,
+      groundY: (x, z) => groundY(x, z),
+      avoid: (x, z) => {
+        const l = homeIsland.toLocal(x, z)
+        return Math.abs(l.x) < 2.6 && l.z < 4.5
+      },
+      walkRatio: 0.72,
+    })
+    scene.add(crabs)
+    crabFields.push(crabs)
   }
 
   // ==================== 粉色章鱼（纯装饰，不可捕捞） ====================

@@ -145,8 +145,8 @@ export function createPebbleField(o) {
  *  珊瑚枝（被浪打断、冲上沙滩晒白的那种）
  * ---------------------------------------------------------- */
 
-/** 晒白 / 褪色的珊瑚色 —— 比水下的珊瑚淡得多，但要比沙色更白，否则看不见 */
-const CORAL_STICK_TONES = ['#fdf9f2', '#fbe9df', '#f8dcd4', '#fdf3e7', '#f7dfe6', '#fce4d3']
+/** 晒白 / 风化的珊瑚色 —— 比沙色浅，但不是刺眼的纯白 */
+const CORAL_STICK_TONES = ['#f2e9d9', '#f0dccd', '#ecd2c6', '#f3ead9', '#eed8dd', '#f2ddc9']
 
 /**
  * 一根珊瑚枝：主枝 + 2~3 个分叉，整体躺在沙面上
@@ -235,6 +235,186 @@ export function createCoralStickField(o) {
     })
     im.instanceMatrix.needsUpdate = true
     group.add(im)
+  }
+
+  return group
+}
+
+/* ------------------------------------------------------------
+ *  小螃蟹（会在沙滩上横着爬）
+ * ---------------------------------------------------------- */
+
+const CRAB_TONES = ['#e8563f', '#d1452f', '#f07a3c', '#c04a52', '#e06a34', '#cf5b33']
+
+/** 一只螃蟹：甲壳 + 8 条腿 + 2 只螯 + 眼睛
+ *  站姿参考商店岛原有的螃蟹——身体被腿撑离地面，不是趴在沙上 */
+function makeCrab() {
+  const tone = pick(CRAB_TONES)
+  const group = new THREE.Group()
+  const mat = new THREE.MeshStandardMaterial({
+    color: tone, roughness: 0.55, metalness: 0.03,
+  })
+  const legMat = new THREE.MeshStandardMaterial({ color: '#b8462c', roughness: 0.64 })
+  const bellyMat = new THREE.MeshStandardMaterial({ color: '#f6ddc6', roughness: 0.74 })
+  const darkMat = new THREE.MeshStandardMaterial({ color: '#1c1f26', roughness: 0.30 })
+
+  /* 甲壳：完整球压扁。身体中心抬到 0.30，底部离地约 0.12 —— 
+   * 这样腿才有「撑起来」的空间，视觉上才是站着的。 */
+  const shell = new THREE.Mesh(new THREE.SphereGeometry(0.30, 16, 11), mat)
+  shell.scale.set(1.30, 0.60, 1.02)
+  shell.position.y = 0.30
+  group.add(shell)
+  // 浅色腹部：贴在甲壳下方
+  const belly = new THREE.Mesh(new THREE.SphereGeometry(0.27, 12, 9), bellyMat)
+  belly.scale.set(1.22, 0.30, 0.94)
+  belly.position.y = 0.19
+  group.add(belly)
+
+  // 8 条腿：每侧 4 条，大腿向外斜伸 + 小腿垂直落地，中间有「膝盖」
+  const legs = []
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < 4; i++) {
+      const pivot = new THREE.Group()
+      pivot.position.set(side * 0.28, 0.26, 0.10 - i * 0.09)
+      // 大腿：向外斜伸
+      const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.030, 0.037, 0.18, 5), legMat)
+      thigh.position.y = -0.09
+      pivot.add(thigh)
+      pivot.rotation.z = side * 0.55
+      pivot.rotation.y = side * (0.34 - i * 0.22)  // 前后错开
+      // 小腿：从膝盖回摆向下，末端落在沙面
+      const knee = new THREE.Group()
+      knee.position.set(0, -0.18, 0)
+      const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.028, 0.12, 5), legMat)
+      shin.position.y = -0.06
+      knee.add(shin)
+      knee.rotation.z = -side * 0.36
+      pivot.add(knee)
+      pivot.userData.side = side
+      pivot.userData.i = i
+      pivot.userData.baseZ = side * 0.55
+      group.add(pivot)
+      legs.push(pivot)
+    }
+  }
+
+  // 2 只螯：从身体前侧举起，钳口张开
+  const claws = []
+  for (const side of [-1, 1]) {
+    const arm = new THREE.Group()
+    arm.position.set(side * 0.30, 0.26, 0.22)
+    const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.055, 0.24, 6), legMat)
+    upper.position.set(side * 0.075, 0.02, 0.055)
+    upper.rotation.z = side * 0.80
+    upper.rotation.x = -0.62
+    arm.add(upper)
+    // 钳子：两片，张一个口
+    const pincer = new THREE.Group()
+    pincer.position.set(side * 0.165, 0.075, 0.145)
+    for (const s of [-1, 1]) {
+      const jaw = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.038, 0.130), mat)
+      jaw.position.set(0, s * 0.024, 0.030)
+      jaw.rotation.x = s * 0.34
+      pincer.add(jaw)
+    }
+    arm.add(pincer)
+    group.add(arm)
+    claws.push(arm)
+  }
+
+  // 眼睛：短柄 + 黑点，长在甲壳前上方
+  for (const side of [-1, 1]) {
+    const stalk = new THREE.Mesh(new THREE.CylinderGeometry(0.020, 0.026, 0.14, 5), mat)
+    stalk.position.set(side * 0.105, 0.485, 0.150)
+    group.add(stalk)
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.046, 8, 7), darkMat)
+    eye.position.set(side * 0.105, 0.565, 0.155)
+    group.add(eye)
+  }
+
+  group.userData.legs = legs
+  group.userData.claws = claws
+  group.userData.shell = shell
+  group.userData.shellBaseY = shell.position.y
+  return group
+}
+
+/**
+ * 在一片沙滩上放螃蟹
+ * @param {object} o { count, cx, cz, rMin, rMax, groundY(x,z), avoid(x,z), walkRatio }
+ */
+export function createCrabField(o) {
+  const group = new THREE.Group()
+  group.name = 'crabField'
+
+  const count = o.count ?? 10
+  const crabs = []
+
+  for (let i = 0; i < count * 6 && crabs.length < count; i++) {
+    const a = rand(0, Math.PI * 2)
+    const r = o.rMin + (o.rMax - o.rMin) * Math.random() ** 0.65
+    const x = o.cx + Math.cos(a) * r
+    const z = o.cz + Math.sin(a) * r
+    if (o.avoid && o.avoid(x, z)) continue
+    const y = o.groundY ? o.groundY(x, z) : 0.15
+    if (y == null) continue
+
+    const crab = makeCrab()
+    crab.position.set(x, y, z)
+    crab.rotation.y = rand(Math.PI * 2)
+    crab.scale.setScalar(rand(0.8, 1.08))
+    group.add(crab)
+    crabs.push({
+      group: crab,
+      x, z,
+      dir: rand(Math.PI * 2),
+      speed: rand(0.18, 0.42),
+      phase: rand(Math.PI * 2),
+      // 大部分会走，少数趴着不动（晒太阳）
+      walk: Math.random() < (o.walkRatio ?? 0.7),
+      turn: rand(-0.5, 0.5),
+    })
+  }
+
+  /** 每帧：走动 + 摆腿 + 钳子轻微开合 */
+  group.userData.update = (dt, t) => {
+    for (const c of crabs) {
+      const g = c.group
+      if (c.walk) {
+        c.dir += Math.sin(t * 0.6 + c.phase) * c.turn * dt
+        const nx = c.x + Math.cos(c.dir) * c.speed * dt
+        const nz = c.z + Math.sin(c.dir) * c.speed * dt
+        const rr = Math.hypot(nx - o.cx, nz - o.cz)
+        if (rr < o.rMin + 0.6 || rr > o.rMax - 0.6) {
+          // 走到沙滩边界就掉头，别爬进草坪或掉进海里
+          c.dir += Math.PI * (0.8 + Math.random() * 0.4)
+        } else {
+          c.x = nx
+          c.z = nz
+        }
+        const y = o.groundY ? o.groundY(c.x, c.z) : 0.15
+        g.position.set(c.x, y == null ? 0.15 : y, c.z)
+        // 螃蟹是横着走的：身体长轴与行进方向垂直
+        g.rotation.y = -c.dir + Math.PI / 2
+      }
+      // 腿摆动：左右相位相反，看起来像交替迈步
+      const legs = g.userData.legs
+      for (let i = 0; i < legs.length; i++) {
+        const p = legs[i]
+        const side = p.userData.side
+        const k = Math.sin(t * 8.5 + c.phase + p.userData.i * 1.15 + (side > 0 ? Math.PI : 0))
+        p.rotation.x = k * 0.22
+        p.rotation.z = p.userData.baseZ + side * k * 0.10
+      }
+      // 钳子小幅开合
+      const claws = g.userData.claws
+      for (let i = 0; i < claws.length; i++) {
+        claws[i].rotation.y = Math.sin(t * 2.2 + c.phase + i) * 0.10
+      }
+      // 身体轻微起伏（注意叠加在甲壳的基准高度上，别把它压回沙面）
+      const shell = g.userData.shell
+      shell.position.y = (g.userData.shellBaseY ?? 0.068) + Math.sin(t * 8.5 + c.phase) * 0.006
+    }
   }
 
   return group
