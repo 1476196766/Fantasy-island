@@ -19,6 +19,7 @@ import * as THREE from 'three'
 import { KINGDOM, KEY, JEWELS, JEWEL_COUNT } from './kingdomConfig.js'
 import { createMermaid, measureHero } from './mermaid.js'
 import { clone as skeletonClone } from 'three/addons/utils/SkeletonUtils.js'
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { rand, randInt, clamp, smoothLerp } from './utils.js'
 import { patchKingdomMaterial, patchJewelMaterial, updateKingdomShaders } from './kingdomShaders.js'
 
@@ -52,7 +53,7 @@ function bedHeight(x, z) {
   const t1 = 1 - smoothstep(26, 40, d)
   const t2 = 1 - smoothstep(52, 70, d)
   const t3 = 1 - smoothstep(84, 108, d)
-  return base + t1 * 10 + (t2 - t1 * 0.35) * 4.2 + t3 * 2.4
+  return base + t1 * 7 + (t2 - t1 * 0.35) * 4.2 + t3 * 2.4
 }
 
 /* ------------------------------------------------------------
@@ -60,9 +61,12 @@ function bedHeight(x, z) {
  * ---------------------------------------------------------- */
 function makeMats() {
   const m = {
-    pearl: new THREE.MeshStandardMaterial({ color: 0xf3ece0, roughness: 0.34, metalness: 0.12, emissive: 0x1b2a33, emissiveIntensity: 0.35 }),
-    pearlWarm: new THREE.MeshStandardMaterial({ color: 0xfff2dc, roughness: 0.30, metalness: 0.16, emissive: 0x2a1d10, emissiveIntensity: 0.4 }),
-    gold: new THREE.MeshStandardMaterial({ color: 0xffd277, roughness: 0.22, metalness: 0.95, emissive: 0x4a2f00, emissiveIntensity: 0.55 }),
+    pearl: new THREE.MeshStandardMaterial({ color: 0xece5d8, roughness: 0.36, metalness: 0.12, emissive: 0x18262e, emissiveIntensity: 0.20 }),
+    pearlWarm: new THREE.MeshStandardMaterial({ color: 0xefdfc4, roughness: 0.38, metalness: 0.14, emissive: 0x241a0e, emissiveIntensity: 0.22 }),
+    pearlPink: new THREE.MeshStandardMaterial({ color: 0xffdbe6, roughness: 0.32, metalness: 0.14, emissive: 0x2c1620, emissiveIntensity: 0.34 }),
+    pearlRose: new THREE.MeshStandardMaterial({ color: 0xffd3df, roughness: 0.30, metalness: 0.10, emissive: 0x2c1820, emissiveIntensity: 0.30 }),
+    pearlLilac: new THREE.MeshStandardMaterial({ color: 0xe4dcff, roughness: 0.30, metalness: 0.10, emissive: 0x1c1838, emissiveIntensity: 0.30 }),
+    gold: new THREE.MeshStandardMaterial({ color: 0xffdf95, roughness: 0.26, metalness: 0.86, emissive: 0x3a2500, emissiveIntensity: 0.42 }),
     goldSoft: new THREE.MeshStandardMaterial({ color: 0xffe3a8, roughness: 0.38, metalness: 0.7, emissive: 0x3a2500, emissiveIntensity: 0.35 }),
     coral: new THREE.MeshStandardMaterial({ color: 0xff9db8, roughness: 0.62, metalness: 0.05, emissive: 0x3a1020, emissiveIntensity: 0.3 }),
     coral2: new THREE.MeshStandardMaterial({ color: 0xffb27a, roughness: 0.6, metalness: 0.05, emissive: 0x3a1608, emissiveIntensity: 0.3 }),
@@ -72,8 +76,16 @@ function makeMats() {
     windowWarm: new THREE.MeshStandardMaterial({ color: 0xffd9a0, emissive: 0xffab3d, emissiveIntensity: 2.2, roughness: 0.3, metalness: 0.1 }),
   }
   // 每一种材质挂上自己的 GLSL（珍珠虹彩 / 金饰高光 / 珊瑚孔隙 / 石材水渍 / 窗光呼吸）
+  m.pearl.envMapIntensity = 0.55
+  m.pearlWarm.envMapIntensity = 0.55
+  m.pearlPink.envMapIntensity = 0.55
+  m.pearlRose.envMapIntensity = 0.55
+  m.pearlLilac.envMapIntensity = 0.55
   patchKingdomMaterial(m.pearl, 'pearl')
   patchKingdomMaterial(m.pearlWarm, 'pearl')
+  patchKingdomMaterial(m.pearlPink, 'pearl')
+  patchKingdomMaterial(m.pearlRose, 'pearl')
+  patchKingdomMaterial(m.pearlLilac, 'pearl')
   patchKingdomMaterial(m.gold, 'gold')
   patchKingdomMaterial(m.goldSoft, 'gold')
   patchKingdomMaterial(m.coral, 'coral')
@@ -83,6 +95,53 @@ function makeMats() {
   patchKingdomMaterial(m.window, 'glow')
   patchKingdomMaterial(m.windowWarm, 'glow')
   return m
+}
+
+/**
+ * 把一棵静态子树按材质合并成少数几个 Mesh。
+ *
+ * 一座民居有几十个构件，全城加起来六千多个网格就是六千多次绘制调用，
+ * 帧率会被拖垮。这里把同材质的几何烘到同一份 buffer 里，
+ * 整座城最后只剩十几次绘制。挂了 userData.dynamic 的物件（会动的）
+ * 保持原样，不参与合并。
+ */
+function mergeStaticGroup(group) {
+  group.updateWorldMatrix(true, true)
+  const inv = new THREE.Matrix4().copy(group.matrixWorld).invert()
+  const buckets = new Map()
+  const victims = []
+
+  group.traverse((o) => {
+    if (!o.isMesh || o.isInstancedMesh || o.isSkinnedMesh) return
+    if (o.userData.dynamic) return
+    if (Array.isArray(o.material)) return
+    const geo = o.geometry.clone()
+    // 统一成非索引、只留 position / normal / uv，否则不同几何合不到一起
+    let baked = geo.index ? geo.toNonIndexed() : geo
+    for (const name of Object.keys(baked.attributes)) {
+      if (name !== 'position' && name !== 'normal' && name !== 'uv') baked.deleteAttribute(name)
+    }
+    if (!baked.getAttribute('normal')) baked.computeVertexNormals()
+    if (!baked.getAttribute('uv')) {
+      const n = baked.getAttribute('position').count
+      baked.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(n * 2), 2))
+    }
+    baked.applyMatrix4(new THREE.Matrix4().multiplyMatrices(inv, o.matrixWorld))
+    const key = o.material.uuid
+    if (!buckets.has(key)) buckets.set(key, { mat: o.material, geos: [] })
+    buckets.get(key).geos.push(baked)
+    victims.push(o)
+  })
+
+  for (const v of victims) v.parent && v.parent.remove(v)
+  for (const { mat, geos } of buckets.values()) {
+    const merged = geos.length === 1 ? geos[0] : mergeGeometries(geos, false)
+    if (!merged) continue
+    const mesh = new THREE.Mesh(merged, mat)
+    mesh.frustumCulled = false
+    group.add(mesh)
+  }
+  return group
 }
 
 /* 简易摆放工具 */
@@ -145,9 +204,10 @@ export class MermaidKingdom {
   // ============================================================
   build() {
     const s = this.scene
-    s.fog = new THREE.FogExp2(0x0b3550, 0.0125)
+    s.fog = new THREE.FogExp2(0x0b3550, 0.0110)
     s.background = new THREE.Color(0x0b3550)
 
+    this.buildEnv()
     this.buildLights()
     this.buildSky()
     this.buildSeaSurface()
@@ -155,6 +215,7 @@ export class MermaidKingdom {
     this.buildSeabed()
     this.buildRays()
     this.buildCity()
+    this.buildStreets()
     this.buildPalace()
     this.buildPrincessRoom()
     this.buildTreasureFloor()
@@ -166,18 +227,53 @@ export class MermaidKingdom {
     this.buildFish()
   }
 
+  /**
+   * 环境贴图：一张上下渐变的等距柱状图（上亮下暗）。
+   * 金饰是纯金属，没有可反射的东西就只能反射空气，看起来发橙发暗；
+   * 有了这张图，金檐、金肋、台基金边才有金属的层次和边缘亮线。
+   */
+  buildEnv() {
+    const W = 32, H = 32
+    const data = new Uint8Array(W * H * 4)
+    const stops = [
+      [0.00, [112, 158, 172]],
+      [0.40, [78, 128, 150]],
+      [0.56, [30, 70, 96]],
+      [1.00, [7, 22, 36]],
+    ]
+    for (let y = 0; y < H; y++) {
+      const t = y / (H - 1)
+      let i = 0
+      while (i < stops.length - 2 && t > stops[i + 1][0]) i++
+      const k = (t - stops[i][0]) / Math.max(1e-6, stops[i + 1][0] - stops[i][0])
+      for (let x = 0; x < W; x++) {
+        const o = (y * W + x) * 4
+        for (let c = 0; c < 3; c++) {
+          data[o + c] = stops[i][1][c] + (stops[i + 1][1][c] - stops[i][1][c]) * k
+        }
+        data[o + 3] = 255
+      }
+    }
+    const tex = new THREE.DataTexture(data, W, H, THREE.RGBAFormat)
+    tex.mapping = THREE.EquirectangularReflectionMapping
+    tex.colorSpace = THREE.SRGBColorSpace
+    tex.needsUpdate = true
+    this.scene.environment = tex
+    this.envTex = tex
+  }
+
   buildLights() {
     const s = this.scene
     // 水面透过来的天光：上面偏青，下面深蓝
-    const hemi = new THREE.HemisphereLight(0x9fe0f0, 0x0a1c28, 1.75)
+    const hemi = new THREE.HemisphereLight(0xa8e8f6, 0x14323f, 1.15)
     s.add(hemi)
     // 主光：从水面斜射下来，给建筑和珠宝明确的明暗
-    const sun = new THREE.DirectionalLight(0xcdf1ff, 2.3)
+    const sun = new THREE.DirectionalLight(0xdcf6ff, 2.0)
     sun.position.set(40, 120, 60)
     sun.target.position.set(0, SEABED_Y, -40)
     s.add(sun, sun.target)
     // 补一盏暖光，给宫殿的金饰一点反射
-    const warm = new THREE.DirectionalLight(0xffd7a4, 1.05)
+    const warm = new THREE.DirectionalLight(0xffd9a8, 1.10)
     warm.position.set(-60, 40, -140)
     s.add(warm)
   }
@@ -223,7 +319,11 @@ export class MermaidKingdom {
       transparent: true,
       side: THREE.DoubleSide,
       depthWrite: false,
-      uniforms: { uTime: { value: 0 } },
+      uniforms: {
+        uTime: { value: 0 },
+        uFog: { value: new THREE.Color(0x0b3550) },
+        uFogDensity: { value: 0.011 },
+      },
       vertexShader: /* glsl */ `
         uniform float uTime;
         varying vec3 vW;
@@ -239,6 +339,8 @@ export class MermaidKingdom {
       `,
       fragmentShader: /* glsl */ `
         uniform float uTime;
+        uniform vec3 uFog;
+        uniform float uFogDensity;
         varying vec3 vW;
         varying vec2 vUv;
         float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -264,6 +366,10 @@ export class MermaidKingdom {
           vec3 below = mix(bright * 0.55, bright * 1.45, streak);
           col = mix(col * 0.50, below, fromBelow * 0.85);
           float a = mix(0.97, 0.52, fromBelow);
+          // 远处的水面按距离融进雾色：否则水面的边缘会在天边拉出一条硬线
+          float dist = length(vW - cameraPosition);
+          float f = 1.0 - exp(-uFogDensity * uFogDensity * dist * dist);
+          col = mix(col, uFog, clamp(f, 0.0, 1.0) * (0.35 + 0.65 * (1.0 - fromBelow)));
           gl_FragColor = vec4(col, a);
         }
       `,
@@ -490,11 +596,13 @@ export class MermaidKingdom {
     ringA.rotation.x = -Math.PI / 2
     ringA.position.set(c.x, baseY + 2.7, c.z)
     city.add(ringA)
+    ringA.userData.dynamic = true
     this.plazaRings = [ringA]
     const ringB = new THREE.Mesh(new THREE.TorusGeometry(24, 0.30, 8, 80), this.mats.gold)
     ringB.rotation.x = -Math.PI / 2
     ringB.position.set(c.x, baseY + 2.75, c.z)
     city.add(ringB)
+    ringB.userData.dynamic = true
     this.plazaRings.push(ringB)
     this.plazaCenter = new THREE.Vector3(c.x, baseY, c.z)
 
@@ -511,11 +619,11 @@ export class MermaidKingdom {
     const p = KINGDOM.palace
     const rings = [
       // 内圈：贴着宫墙的贵族宅邸（建在第二级台地上）
-      { n: 7, r0: 34, r1: 44, s0: 0.52, s1: 0.62, ph: 0.2 },
+      { n: 12, r0: 32, r1: 42, s0: 0.30, s1: 0.38, ph: 0.2 },
       // 中圈：主街两侧的联排宫殿
-      { n: 9, r0: 52, r1: 68, s0: 0.66, s1: 0.86, ph: 1.1 },
+      { n: 17, r0: 49, r1: 66, s0: 0.40, s1: 0.52, ph: 1.1 },
       // 外圈：外围的大宅与塔楼（地势最低）
-      { n: 10, r0: 82, r1: 106, s0: 0.85, s1: 1.15, ph: 2.3 },
+      { n: 20, r0: 78, r1: 104, s0: 0.52, s1: 0.66, ph: 2.3 },
     ]
     for (const ring of rings) {
       for (let i = 0; i < ring.n; i++) {
@@ -525,7 +633,8 @@ export class MermaidKingdom {
         const z = p.z + Math.sin(a) * r * 0.92
         const sc = ring.s0 + (ring.s1 - ring.s0) * (((i * 7) % 5) / 4)
         // 房子背对中心，门窗朝向主街
-        this.buildTower(city, x, bedHeight(x, z), z, sc, a + Math.PI, i + (ring.ph > 1 ? 1 : 0))
+        // 门廊朝内（面向广场）：局部 +z 要指向圆心，角度是 -(a + π/2)
+        this.buildTower(city, x, bedHeight(x, z), z, sc, -(a + Math.PI / 2), i + (ring.ph > 1 ? 1 : 0))
       }
     }
 
@@ -567,67 +676,245 @@ export class MermaidKingdom {
     }
 
     this.scene.add(city)
+    mergeStaticGroup(city)
     this.cityGroup = city
   }
 
-  /** 一座标准宫殿塔楼：台基 + 柱列 + 拱窗 + 穹顶 + 尖塔 */
+  /**
+   * 沿着一条参数曲线铺一条「贴着海床」的路。
+   * 地形是有起伏的台地，普通平面要么被埋进土里、要么浮在半空，
+   * 所以这里逐顶点把高度落到 bedHeight 上，路就自然贴着坡走。
+   */
+  buildRoad(pathFn, halfW, mat, segs = 160) {
+    const pos = []
+    const idx = []
+    const p = new THREE.Vector3()
+    const q = new THREE.Vector3()
+    for (let i = 0; i <= segs; i++) {
+      const t = i / segs
+      pathFn(t, p)
+      pathFn(Math.min(1, t + 0.002), q)
+      const tx = q.x - p.x
+      const tz = q.z - p.z
+      const len = Math.hypot(tx, tz) || 1
+      const nx = -tz / len          // 路的横向法线
+      const nz = tx / len
+      for (const sgn of [-1, 1]) {
+        const x = p.x + nx * halfW * sgn
+        const z = p.z + nz * halfW * sgn
+        pos.push(x, bedHeight(x, z) + 0.08, z)
+      }
+    }
+    for (let i = 0; i < segs; i++) {
+      const a = i * 2
+      idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2)
+    }
+    const geo = new THREE.BufferGeometry()
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+    geo.setIndex(idx)
+    geo.computeVertexNormals()
+    const mesh = new THREE.Mesh(geo, mat)
+    mesh.frustumCulled = false
+    this.scene.add(mesh)
+    return mesh
+  }
+
+  /** 街道网：三圈环路 + 四条放射大道，把整座城串起来 */
+  buildStreets() {
+    const p = KINGDOM.palace
+    const roadMat = patchKingdomMaterial(
+      new THREE.MeshStandardMaterial({ color: 0xd8c8a8, roughness: 0.72, metalness: 0.08 }), 'stone')
+
+    // 三圈环路
+    for (const r of [36, 60, 88]) {
+      this.buildRoad((t, out) => {
+        const a = t * Math.PI * 2
+        out.set(p.x + Math.cos(a) * r, 0, p.z + Math.sin(a) * r * 0.92)
+      }, 3.0, roadMat, 180)
+    }
+    // 四条放射大道：让房子成排，而不是一圈孤零零的点
+    for (let k = 0; k < 4; k++) {
+      const a = Math.PI / 4 + k * Math.PI / 2
+      this.buildRoad((t, out) => {
+        const r = 26 + t * 84
+        out.set(p.x + Math.cos(a) * r, 0, p.z + Math.sin(a) * r * 0.92)
+      }, 2.6, roadMat, 60)
+    }
+
+    // 沿环路摆灯：一盏一盏往宫门方向递进，远处也能看出城的进深
+    for (const r of [36, 60, 88]) {
+      const n = Math.round(r * 0.5)
+      for (let i = 0; i < n; i++) {
+        const a = (i / n) * Math.PI * 2
+        for (const off of [-4.2, 4.2]) {
+          const x = p.x + Math.cos(a) * (r + off)
+          const z = p.z + Math.sin(a) * (r + off) * 0.92
+          const y = bedHeight(x, z)
+          put(this.scene, new THREE.CylinderGeometry(0.14, 0.20, 3.4, 8), this.mats.goldSoft, x, y + 1.7, z)
+          put(this.scene, new THREE.SphereGeometry(0.40, 12, 10), this.mats.windowWarm, x, y + 3.6, z)
+        }
+      }
+    }
+  }
+
+  /**
+   * 一座标准宫殿民居。
+   *
+   * 早先这里是「一圈柱子 + 一个穹顶」，从远处看像一排玻璃凉亭。
+   * 现在改成实心墙鼓：墙是实的，柱子和窗是嵌在墙上的，再加双层金檐、
+   * 金肋穹顶和正面门廊 —— 这样才读得出「宫殿」两个字。
+   */
   buildTower(parent, x, y, z, scale = 1, rotY = 0, variant = 0) {
     const g = new THREE.Group()
     g.position.set(x, y, z)
     g.rotation.y = rotY
     g.scale.setScalar(scale)
-    /* 三种配色轮着来：珍珠白 / 珊瑚粉 / 淡金，一座城才不会像复制粘贴 */
-    const domes = [this.mats.pearlWarm, this.mats.coral, this.mats.pearl]
-    const domeMat = domes[variant % 3]
-    const bodyMat = variant % 3 === 1 ? this.mats.pearl : this.mats.pearlWarm
 
-    const R = 6.4
-    // 台基
-    put(g, new THREE.CylinderGeometry(R * 1.25, R * 1.45, 2.2, 20), this.mats.pearl, 0, 1.1, 0)
-    // 柱列
-    const nCol = 10
-    for (let i = 0; i < nCol; i++) {
-      const a = (i / nCol) * Math.PI * 2
-      const cx = Math.cos(a) * R
-      const cz = Math.sin(a) * R
-      put(g, new THREE.CylinderGeometry(0.46, 0.54, 11, 10), bodyMat, cx, 8.4, cz)
-      put(g, new THREE.CylinderGeometry(0.72, 0.72, 0.5, 12), this.mats.gold, cx, 14.1, cz)
+    /* 三套配色：珍珠白 / 珊瑚粉 / 淡紫。墙体和穹顶一起换，整座城才有层次 */
+    const palettes = [
+      { dome: this.mats.pearlWarm, wall: this.mats.pearl, trim: this.mats.gold },
+      { dome: this.mats.pearlRose, wall: this.mats.pearlPink, trim: this.mats.gold },
+      { dome: this.mats.pearlLilac, wall: this.mats.pearlWarm, trim: this.mats.goldSoft },
+    ]
+    const pal = palettes[variant % 3]
+
+    const R = 6.4          // 墙鼓半径
+    const WALL_H = 13.4    // 墙高
+    const y0 = 2.3         // 台基顶面
+
+    /* ---- 台基：两级石台，正面（+z）留三道台阶 ---- */
+    put(g, new THREE.CylinderGeometry(R * 1.34, R * 1.52, 1.5, 24), this.mats.pearl, 0, 0.75, 0)
+    put(g, new THREE.CylinderGeometry(R * 1.12, R * 1.28, 0.85, 24), this.mats.pearlWarm, 0, 1.85, 0)
+    put(g, new THREE.TorusGeometry(R * 1.13, 0.13, 8, 36), pal.trim, 0, y0 - 0.05, 0, Math.PI / 2, 0, 0)
+    for (let i = 0; i < 3; i++) {
+      put(g, new THREE.BoxGeometry(4.8 - i * 0.55, 0.5, 1.15), this.mats.pearlWarm,
+        0, 0.25 + i * 0.45, R * 1.28 - i * 0.52)
     }
-    // 内墙（比柱子矮，形成围廊）
-    put(g, new THREE.CylinderGeometry(R - 0.9, R - 0.9, 10.4, 24), bodyMat, 0, 8.1, 0)
-    // 拱窗
-    for (let i = 0; i < nCol; i++) {
-      const a = ((i + 0.5) / nCol) * Math.PI * 2
-      const wx = Math.cos(a) * (R - 0.86)
-      const wz = Math.sin(a) * (R - 0.86)
-      const w = put(g, new THREE.PlaneGeometry(1.5, 3.4), this.mats.window, wx, 7.6, wz)
-      w.lookAt(new THREE.Vector3(wx * 2, 7.6, wz * 2))
+
+    /* ---- 实心墙鼓：这是「宫殿」而不是「凉亭」的关键 ---- */
+    put(g, new THREE.CylinderGeometry(R, R * 1.04, WALL_H, 24), pal.wall, 0, y0 + WALL_H / 2, 0)
+
+    /* 墙体是下宽上窄的圆台（底部 R*1.04、顶部 R），
+       窗户和门必须按所在高度的真实半径去贴，否则会被埋进墙里 */
+    const wallRAt = (f) => R * (1.04 - 0.04 * f)
+
+    /* ---- 半嵌壁柱：柱子只露出小半个，读起来是柱廊、看上去是实墙 ---- */
+    const nPil = 8
+    for (let i = 0; i < nPil; i++) {
+      const a = (i / nPil) * Math.PI * 2          // 24 面的顶点角度正好是 i/8 圈
+      const pr = wallRAt(0.5) + 0.05
+      const px = Math.cos(a) * pr
+      const pz = Math.sin(a) * pr
+      put(g, new THREE.CylinderGeometry(0.34, 0.40, WALL_H * 0.96, 10), pal.wall, px, y0 + WALL_H * 0.5, pz)
+      put(g, new THREE.CylinderGeometry(0.46, 0.38, 0.40, 12), pal.trim, px, y0 + WALL_H * 0.96, pz)
     }
-    // 檐口
-    put(g, new THREE.CylinderGeometry(R + 0.9, R + 0.9, 0.7, 28), this.mats.gold, 0, 14.4, 0)
-    // 穹顶
-    const dome = new THREE.Mesh(new THREE.SphereGeometry(R + 0.1, 28, 16, 0, Math.PI * 2, 0, Math.PI * 0.52), domeMat)
-    dome.position.y = 14.7
-    dome.scale.y = 0.95
+
+    /* ---- 拱窗：深色窗洞 + 暖光 + 金拱，墙上有窗才有人住的样子 ---- */
+    /* 24 个面，8 扇窗：每扇窗落在第 i*3+1.5 个面的中点上。
+       面中点的半径是 wr*cos(π/24)，窗板贴在这个半径上就是严丝合缝的，
+       不会像早先那样从墙里凸出来一块。 */
+    const nWin = 8
+    const facetMid = Math.cos(Math.PI / 24)
+    for (let i = 0; i < nWin; i++) {
+      const a = ((i * 3 + 1.5) / 24) * Math.PI * 2
+      const nx = Math.cos(a)
+      const nz = Math.sin(a)
+      const wy = y0 + WALL_H * 0.56
+      const wr = wallRAt(0.56) * facetMid
+      const rotY = Math.PI / 2 - a          // 让局部 +z 指向外侧
+
+      const dark = put(g, new THREE.PlaneGeometry(1.52, 3.55), this.mats.stone,
+        nx * (wr + 0.02), wy, nz * (wr + 0.02), 0, rotY, 0)
+      dark.renderOrder = 1
+      const glow = put(g, new THREE.PlaneGeometry(1.18, 3.15), this.mats.windowWarm,
+        nx * (wr + 0.05), wy, nz * (wr + 0.05), 0, rotY, 0)
+      glow.renderOrder = 2
+      // 窗顶金拱：半圆环，同样贴着墙面
+      put(g, new THREE.TorusGeometry(0.76, 0.11, 6, 18, Math.PI), pal.trim,
+        nx * (wr + 0.07), wy + 0.05, nz * (wr + 0.07), 0, rotY, 0)
+      // 窗下金台
+      put(g, new THREE.BoxGeometry(1.78, 0.15, 0.26), pal.trim,
+        nx * (wr + 0.10), wy - 1.86, nz * (wr + 0.10), 0, rotY, 0)
+    }
+
+    /* ---- 腰线：一道金箍把墙分成上下两段，远看立体得多 ---- */
+    const beltY = y0 + WALL_H * 0.24
+    put(g, new THREE.TorusGeometry(wallRAt(0.24) + 0.06, 0.14, 8, 44), pal.trim,
+      0, beltY, 0, Math.PI / 2, 0, 0)
+
+    /* ---- 双层金檐：下檐压在墙上，上檐托住穹顶 ---- */
+    put(g, new THREE.CylinderGeometry(R + 0.55, R + 0.30, 0.55, 30), pal.trim, 0, y0 + WALL_H + 0.10, 0)
+    put(g, new THREE.CylinderGeometry(R + 0.30, R + 0.30, 0.85, 30), this.mats.pearlWarm, 0, y0 + WALL_H + 0.80, 0)
+    put(g, new THREE.CylinderGeometry(R + 0.62, R + 0.30, 0.45, 30), pal.trim, 0, y0 + WALL_H + 1.50, 0)
+
+    /* ---- 穹顶 + 八条金肋 ---- */
+    const domeY = y0 + WALL_H + 1.72
+    const dome = new THREE.Mesh(
+      new THREE.SphereGeometry(R * 0.99, 34, 18, 0, Math.PI * 2, 0, Math.PI * 0.5), pal.dome)
+    dome.position.y = domeY
+    dome.scale.y = 1.02
     g.add(dome)
-    // 穹顶尖
-    put(g, new THREE.ConeGeometry(0.9, 5.2, 12), this.mats.gold, 0, 22.4, 0)
-    const tip = put(g, new THREE.SphereGeometry(0.62, 14, 10), this.mats.window, 0, 25.2, 0)
-    tip.material = this.mats.window
+    for (let i = 0; i < 8; i++) {
+      const rib = new THREE.Mesh(
+        new THREE.TorusGeometry(R * 0.99 + 0.06, 0.15, 6, 26, Math.PI * 0.5), pal.trim)
+      rib.position.y = domeY
+      rib.rotation.y = (i / 8) * Math.PI * 2
+      rib.rotation.z = Math.PI / 2
+      rib.scale.y = 1.00
+      g.add(rib)
+    }
 
-    // 屋顶珊瑚：从穹顶侧面长出来，是这座城最有辨识度的一笔
+    /* ---- 采光亭：穹顶上的小金塔，远看就知道这户是贵族 ---- */
+    const topY = domeY + R * 0.99 * 0.9
+    put(g, new THREE.CylinderGeometry(1.55, 1.85, 0.45, 16), pal.trim, 0, topY - 0.08, 0)
+    put(g, new THREE.CylinderGeometry(1.15, 1.25, 2.0, 12), this.mats.windowWarm, 0, topY + 1.05, 0)
+    put(g, new THREE.CylinderGeometry(1.50, 1.30, 0.30, 16), pal.trim, 0, topY + 2.15, 0)
+    put(g, new THREE.ConeGeometry(1.25, 3.2, 14), pal.trim, 0, topY + 3.85, 0)
+    put(g, new THREE.SphereGeometry(0.46, 14, 10), this.mats.window, 0, topY + 5.65, 0)
+
+    /* ---- 正面门廊：四根柱子挑出三角山花，门里透出暖光 ---- */
+    const pz0 = R + 0.9
+    for (let i = 0; i < 4; i++) {
+      const sx = (i - 1.5) * 1.52
+      put(g, new THREE.CylinderGeometry(0.23, 0.29, 5.2, 10), this.mats.pearlWarm,
+        sx, y0 + 2.6, pz0 + 0.95)
+      put(g, new THREE.CylinderGeometry(0.35, 0.29, 0.30, 10), pal.trim,
+        sx, y0 + 5.35, pz0 + 0.95)
+    }
+    // 额枋
+    put(g, new THREE.BoxGeometry(6.3, 0.42, 2.0), pal.trim, 0, y0 + 5.62, pz0 + 0.35)
+    // 三角山花：用 Shape 挤出一个真正的三角楣，而不是四棱锥
+    const pedShape = new THREE.Shape()
+    pedShape.moveTo(-2.95, 0)
+    pedShape.lineTo(2.95, 0)
+    pedShape.lineTo(0, 2.05)
+    pedShape.closePath()
+    const pediment = new THREE.Mesh(
+      new THREE.ExtrudeGeometry(pedShape, { depth: 0.42, bevelEnabled: false }), pal.trim)
+    pediment.position.set(0, y0 + 5.85, pz0 - 0.28)
+    g.add(pediment)
+    // 门洞：深色框 + 暖光门扇，比柱子之间的缝隙宽，正面一眼能看到光
+    const doorR = wallRAt(0.16)
+    put(g, new THREE.BoxGeometry(2.0, 4.3, 0.45), this.mats.stone, 0, y0 + 2.15, doorR + 0.10)
+    put(g, new THREE.PlaneGeometry(1.55, 3.75), this.mats.windowWarm, 0, y0 + 2.05, doorR + 0.34)
+    // 门两侧的一对金灯
+    for (const sx of [-1.32, 1.32]) {
+      put(g, new THREE.SphereGeometry(0.18, 10, 8), this.mats.windowWarm, sx, y0 + 2.2, doorR + 0.55)
+    }
+
+    /* ---- 屋顶珊瑚：从穹顶侧面长出来，是这座城最有辨识度的一笔 ---- */
     for (let i = 0; i < 3; i++) {
       const a = rand(0, Math.PI * 2)
       const rr = (R + 0.1) * rand(0.45, 0.8)
       put(g, new THREE.ConeGeometry(rand(0.35, 0.6), rand(2.0, 4.2), 5),
         i % 2 ? this.mats.coral2 : this.mats.coral,
-        Math.cos(a) * rr, 16.2, Math.sin(a) * rr, rand(-0.3, 0.3), 0, rand(-0.3, 0.3))
+        Math.cos(a) * rr, domeY + 1.6, Math.sin(a) * rr, rand(-0.3, 0.3), 0, rand(-0.3, 0.3))
     }
 
-    // 珊瑚装饰：贴着台基插一圈
+    /* ---- 台基四周的珊瑚丛 ---- */
     for (let i = 0; i < 6; i++) {
       const a = rand(0, Math.PI * 2)
-      const r = R * rand(1.35, 1.7)
+      const r = R * rand(1.4, 1.75)
       put(g, new THREE.ConeGeometry(0.5, rand(2.2, 4.0), 6), i % 2 ? this.mats.coral : this.mats.coral2,
         Math.cos(a) * r, 1.8, Math.sin(a) * r, rand(-0.2, 0.2), 0, rand(-0.2, 0.2))
     }
@@ -642,100 +929,177 @@ export class MermaidKingdom {
     const y = bedHeight(p.x, p.z)
     const g = new THREE.Group()
     g.position.set(p.x, y, p.z)
-    g.scale.setScalar(0.60)      // 台地抬高了 10 米，宫殿收到 0.6 仍比民居高出一大截
+    g.scale.setScalar(0.5)
 
-    // 台基（三层，向上收）
-    for (let i = 0; i < 3; i++) {
-      const r = 30 - i * 5
-      put(g, new THREE.CylinderGeometry(r, r + 1.6, 2.4, 40), this.mats.pearl, 0, 1.2 + i * 2.4, 0)
-    }
-    // 台阶
-    for (let i = 0; i < 7; i++) {
-      put(g, new THREE.BoxGeometry(14 - i * 0.6, 0.9, 1.6), this.mats.pearlWarm, 0, 0.4 + i * 0.85, 16 + i * 1.5)
-    }
-
-    // 主殿：一圈高柱 + 墙 + 拱门
+    /* 尺寸链（局部坐标，整体再乘 0.5）：
+       台基 4.8 → 拱廊 8.4 → 上层 6.4 → 檐口 → 穹顶 → 采光亭，总高约 46，
+       换算到世界里 23 米；民居已经压到 15 米上下，所以它才是全城最高最大的那座。 */
     const R = 16
-    for (let i = 0; i < 16; i++) {
-      const a = (i / 16) * Math.PI * 2
-      const cx = Math.cos(a) * R
-      const cz = Math.sin(a) * R
-      put(g, new THREE.CylinderGeometry(0.85, 0.95, 20, 12), this.mats.pearlWarm, cx, 18, cz)
-      put(g, new THREE.CylinderGeometry(1.25, 1.25, 0.8, 14), this.mats.gold, cx, 28.2, cz)
-      put(g, new THREE.CylinderGeometry(1.1, 1.1, 0.7, 14), this.mats.gold, cx, 7.6, cz)
+    const FLOOR = 4.8        // 台基顶面 = 殿内地面
+    const H_LOW = 8.4        // 下层拱廊高度
+    const H_UP = 8.4         // 上层实墙高度
+    const TOP = FLOOR + H_LOW + H_UP
+
+    /* ---- 三层台基，每层压一道金边 ---- */
+    for (let i = 0; i < 3; i++) {
+      const r = 30 - i * 4
+      put(g, new THREE.CylinderGeometry(r, r + 1.4, 1.6, 44),
+        i % 2 ? this.mats.pearlWarm : this.mats.pearl, 0, 0.8 + i * 1.6, 0)
+      put(g, new THREE.TorusGeometry(r - 0.06, 0.26, 8, 64), this.mats.gold,
+        0, 1.6 + i * 1.6, 0, Math.PI / 2, 0, 0)
     }
-    // 中庭地面：宫殿里是空的，从柱廊能一眼看到里面的囚室
-    put(g, new THREE.CylinderGeometry(R - 1.0, R - 1.0, 0.6, 40), this.mats.pearlWarm, 0, 0.3, 0)
+    /* 殿内地面：人鱼公主的房间就立在这块地上 */
+    const innerFloorMat = patchKingdomMaterial(new THREE.MeshStandardMaterial({
+      color: 0xb8a68c, roughness: 0.62, metalness: 0.12, emissive: 0x140f08, emissiveIntensity: 0.15,
+    }), 'stone')
+    put(g, new THREE.CylinderGeometry(R + 0.6, R + 0.6, 0.5, 44), innerFloorMat, 0, FLOOR - 0.25, 0)
 
-    // 大殿门（朝 +z 对着广场）
-    put(g, new THREE.BoxGeometry(9, 13, 0.6), this.mats.windowWarm, 0, 13.4, R - 0.7)
-    put(g, new THREE.TorusGeometry(4.5, 0.55, 8, 24, Math.PI), this.mats.gold, 0, 19.9, R - 0.7)
+    /* ---- 正面长阶：从台基顶一路降到广场 ---- */
+    for (let i = 0; i < 10; i++) {
+      const z = 22.5 + i * 1.35
+      const top = FLOOR - (i + 1) * 0.48
+      const w = 15 - i * 0.42
+      put(g, new THREE.BoxGeometry(w, 0.5, 1.45), this.mats.pearlWarm, 0, top - 0.25, z)
+      put(g, new THREE.BoxGeometry(w, 0.08, 0.20), this.mats.gold, 0, top - 0.02, z - 0.62)
+    }
 
-    // 檐口 + 主穹顶
-    put(g, new THREE.CylinderGeometry(R + 2.4, R + 2.4, 1.4, 44), this.mats.gold, 0, 27.6, 0)
-    const dome = new THREE.Mesh(
-      new THREE.SphereGeometry(R + 0.6, 36, 22, 0, Math.PI * 2, 0, Math.PI * 0.5),
-      this.mats.pearlWarm
-    )
-    dome.position.y = 28.3
-    dome.scale.y = 1.15
-    g.add(dome)
-    // 穹顶上的金脊（8 条）
+    /* ---- 下层拱廊：墙分成八段，中间留出八道门洞，从外面能看见殿内 ---- */
+    const gap = 0.34
+    const segLen = Math.PI / 4 - gap
+    const wallMat = new THREE.MeshStandardMaterial({
+      color: 0xfff2dc, roughness: 0.30, metalness: 0.16,
+      emissive: 0x2a1d10, emissiveIntensity: 0.4, side: THREE.DoubleSide,
+    })
+    patchKingdomMaterial(wallMat, 'pearl')
+    for (let i = 0; i < 8; i++) {
+      const a0 = (i + 0.5) * Math.PI / 4 - segLen / 2
+      const seg = new THREE.Mesh(
+        new THREE.CylinderGeometry(R, R, H_LOW, 10, 1, true, a0, segLen), wallMat)
+      seg.position.y = FLOOR + H_LOW / 2
+      g.add(seg)
+    }
+    /* 内壁用暗一档的暖石：半球光不受墙体遮挡，只能靠材质把「室内」压下来 */
+    const innerWallMat = patchKingdomMaterial(new THREE.MeshStandardMaterial({
+      color: 0xc2b39a, roughness: 0.58, metalness: 0.10, emissive: 0x14100a, emissiveIntensity: 0.15,
+      side: THREE.DoubleSide,
+    }), 'stone')
+
+    /* 内壁：再叠一层略小的墙鼓，门洞处就有了真实厚度 */
+    for (let i = 0; i < 8; i++) {
+      const a0 = (i + 0.5) * Math.PI / 4 - segLen / 2
+      const inner = new THREE.Mesh(
+        new THREE.CylinderGeometry(R - 0.55, R - 0.55, H_LOW, 8, 1, true, a0, segLen), innerWallMat)
+      inner.position.y = FLOOR + H_LOW / 2
+      g.add(inner)
+      // 门洞侧壁：把内外两层之间补上，不然能看穿墙
+      for (const sgn of [-1, 1]) {
+        const aa = a0 + (sgn < 0 ? 0 : segLen)
+        const jamb = new THREE.Mesh(new THREE.BoxGeometry(0.55, H_LOW, 0.9), innerWallMat)
+        jamb.position.set(Math.sin(aa) * (R - 0.28), FLOOR + H_LOW / 2, Math.cos(aa) * (R - 0.28))
+        jamb.rotation.y = aa
+        g.add(jamb)
+      }
+    }
+
+    /* 门洞的金框：两根立柱 + 一道门楣 */
+    for (let i = 0; i < 8; i++) {
+      const a = i * Math.PI / 4
+      const half = gap / 2
+      for (const sgn of [-1, 1]) {
+        const aa = a + sgn * half
+        put(g, new THREE.BoxGeometry(0.50, H_LOW + 0.3, 0.50), this.mats.gold,
+          Math.sin(aa) * (R + 0.10), FLOOR + H_LOW / 2, Math.cos(aa) * (R + 0.10), 0, aa, 0)
+      }
+      put(g, new THREE.BoxGeometry(2 * R * Math.sin(half) + 0.9, 0.70, 0.55), this.mats.gold,
+        Math.sin(a) * (R + 0.10), FLOOR + H_LOW + 0.15, Math.cos(a) * (R + 0.10), 0, a, 0)
+    }
+
+    /* ---- 上层：实心墙鼓 + 16 根壁柱 + 8 扇高窗 ---- */
+    put(g, new THREE.CylinderGeometry(R, R, H_UP, 40), this.mats.pearlWarm,
+      0, FLOOR + H_LOW + H_UP / 2, 0)
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2
+      const cx = Math.sin(a) * (R + 0.2)
+      const cz = Math.cos(a) * (R + 0.2)
+      put(g, new THREE.CylinderGeometry(0.50, 0.56, H_UP * 0.9, 10), this.mats.pearlWarm,
+        cx, FLOOR + H_LOW + H_UP * 0.45, cz)
+      put(g, new THREE.CylinderGeometry(0.68, 0.56, 0.50, 12), this.mats.gold,
+        cx, FLOOR + H_LOW + H_UP * 0.9, cz)
+    }
+    const facet = Math.cos(Math.PI / 40)
     for (let i = 0; i < 8; i++) {
       const a = (i / 8) * Math.PI * 2
-      const rib = new THREE.Mesh(new THREE.TorusGeometry(R + 0.7, 0.22, 6, 40, Math.PI * 0.5), this.mats.gold)
-      rib.position.y = 28.3
-      rib.rotation.y = a
+      const nx = Math.sin(a)
+      const nz = Math.cos(a)
+      const wy = FLOOR + H_LOW + H_UP * 0.52
+      const wr = (R + 0.02) * facet
+      put(g, new THREE.PlaneGeometry(2.6, 4.6), this.mats.stone, nx * wr, wy, nz * wr, 0, a, 0)
+      put(g, new THREE.PlaneGeometry(2.05, 4.1), this.mats.windowWarm,
+        nx * (wr + 0.04), wy, nz * (wr + 0.04), 0, a, 0)
+      put(g, new THREE.TorusGeometry(1.30, 0.16, 6, 22, Math.PI), this.mats.gold,
+        nx * (wr + 0.06), wy + 0.10, nz * (wr + 0.06), 0, a, 0)
+    }
+
+    /* ---- 双层金檐 ---- */
+    put(g, new THREE.CylinderGeometry(R + 1.9, R + 0.9, 1.3, 44), this.mats.gold, 0, TOP + 0.55, 0)
+    put(g, new THREE.CylinderGeometry(R + 0.8, R + 0.8, 1.0, 44), this.mats.pearlWarm, 0, TOP + 1.60, 0)
+    put(g, new THREE.CylinderGeometry(R + 1.3, R + 0.8, 0.6, 44), this.mats.gold, 0, TOP + 2.35, 0)
+
+    /* ---- 主穹顶：16 条金肋 + 底部金环 ---- */
+    const domeY = TOP + 2.7
+    const domeR = R - 3.0
+    const dome = new THREE.Mesh(
+      new THREE.SphereGeometry(domeR, 40, 22, 0, Math.PI * 2, 0, Math.PI * 0.5), this.mats.pearlWarm)
+    dome.position.y = domeY
+    dome.scale.y = 1.0
+    g.add(dome)
+    put(g, new THREE.TorusGeometry(domeR + 0.05, 0.26, 8, 60), this.mats.gold, 0, domeY, 0, Math.PI / 2, 0, 0)
+    for (let i = 0; i < 16; i++) {
+      const rib = new THREE.Mesh(
+        new THREE.TorusGeometry(domeR + 0.08, 0.20, 6, 40, Math.PI * 0.5), this.mats.gold)
+      rib.position.y = domeY
+      rib.rotation.y = (i / 16) * Math.PI * 2
       rib.rotation.z = Math.PI / 2
+      rib.scale.y = 1.0
       g.add(rib)
     }
-    // 顶冠 + 明珠 + 第二层金冠（比民居高出一截）
-    put(g, new THREE.CylinderGeometry(6.0, 7.6, 1.0, 24), this.mats.gold, 0, 41.4, 0)
-    put(g, new THREE.ConeGeometry(4.6, 6.2, 16), this.mats.gold, 0, 45.0, 0)
-    put(g, new THREE.ConeGeometry(2.4, 9, 14), this.mats.gold, 0, 47.5, 0)
-    const crownOrb = put(g, new THREE.SphereGeometry(1.5, 18, 14), this.mats.window, 0, 51.6, 0)
+
+    /* ---- 采光亭：发光的鼓身 + 金冠 + 尖顶 + 明珠 ---- */
+    const lanY = domeY + domeR * 1.0
+    put(g, new THREE.CylinderGeometry(4.8, 5.4, 0.9, 24), this.mats.gold, 0, lanY + 0.45, 0)
+    put(g, new THREE.CylinderGeometry(3.6, 3.8, 2.0, 20), this.mats.windowWarm, 0, lanY + 1.90, 0)
+    put(g, new THREE.CylinderGeometry(4.4, 3.9, 0.5, 24), this.mats.gold, 0, lanY + 3.15, 0)
+    const cap = new THREE.Mesh(
+      new THREE.SphereGeometry(3.9, 24, 12, 0, Math.PI * 2, 0, Math.PI * 0.5), this.mats.gold)
+    cap.position.y = lanY + 3.40
+    cap.scale.y = 0.85
+    g.add(cap)
+    put(g, new THREE.ConeGeometry(1.15, 3.2, 12), this.mats.gold, 0, lanY + 6.70, 0)
+    const crownOrb = put(g, new THREE.SphereGeometry(1.15, 16, 12), this.mats.window, 0, lanY + 8.70, 0)
+    crownOrb.userData.dynamic = true          // 会一呼一吸，不能参与合并
     this.crownOrb = crownOrb
-    // 冠上的八颗明珠
-    for (let i = 0; i < 8; i++) {
-      const a = (i / 8) * Math.PI * 2
-      put(g, new THREE.SphereGeometry(0.55, 12, 10), this.mats.pearl, Math.cos(a) * 6.2, 42.2, Math.sin(a) * 6.2)
-    }
 
-    // 两侧副塔
+    /* ---- 两座副塔：站在第二级台基上，比主殿矮一大截 ---- */
     for (const sx of [-1, 1]) {
-      const tower = this.buildTower(g, sx * 23, 2, 4, 0.92, 0)
-      tower.rotation.y = sx * 0.15
+      const tower = this.buildTower(g, sx * 23, 3.2, 0, 0.55, sx * 0.2, sx > 0 ? 1 : 0)
+      tower.rotation.y = sx * 0.2
     }
 
-    // 殿前广场 + 祭坛（公主的房间就建在上面）
-    const altar = new THREE.Mesh(
-      new THREE.CylinderGeometry(7.4, 8.6, 2.6, 8),
-      new THREE.MeshStandardMaterial({ color: 0xf7efdf, roughness: 0.45, metalness: 0.15 })
-    )
-    altar.position.set(0, 1.3, 30)
-    g.add(altar)
-    const altarRing = new THREE.Mesh(new THREE.TorusGeometry(7.0, 0.28, 8, 40), this.mats.window)
-    altarRing.rotation.x = -Math.PI / 2
-    altarRing.position.set(0, 2.7, 30)
-    g.add(altarRing)
-
-    // 地面装饰：环绕宫殿的珊瑚花园
+    /* ---- 台基上的珊瑚花园 ---- */
     for (let i = 0; i < 18; i++) {
       const a = rand(0, Math.PI * 2)
-      const r = rand(20, 30)
+      const r = rand(20, 29)
       const cx = Math.cos(a) * r
       const cz = Math.sin(a) * r
       put(g, new THREE.ConeGeometry(0.7, rand(2.4, 5.2), 6), i % 3 ? this.mats.coral : this.mats.violet,
-        cx, 3, cz, rand(-0.25, 0.25), 0, rand(-0.25, 0.25))
+        cx, 1.0, cz, rand(-0.25, 0.25), 0, rand(-0.25, 0.25))
     }
 
     this.scene.add(g)
+    mergeStaticGroup(g)
     this.palaceGroup = g
-    // 祭坛在宫殿局部坐标 (0, 1.3, 30)，乘上整体缩放才是它的世界位置
-    const s62 = g.scale.x
-    this.altarWorld = new THREE.Vector3(p.x, y + (1.3 + 1.3) * s62, p.z + 30 * s62)
-    // 囚室就摆在宫殿正中间：最豪华的那间屋子的中央
-    this.cageWorld = new THREE.Vector3(p.x, y + 0.6 * s62, p.z)
+    /* 囚室就摆在殿内正中央的地面上 */
+    this.cageWorld = new THREE.Vector3(p.x, y + FLOOR * g.scale.x, p.z)
   }
 
   // ---------------- 囚禁公主的房间与公主 ----------------
@@ -743,6 +1107,12 @@ export class MermaidKingdom {
     const g = new THREE.Group()
     const cw = this.cageWorld || new THREE.Vector3(KINGDOM.cage.x, KINGDOM.cage.y, KINGDOM.cage.z)
     g.position.copy(cw)
+
+    /* 房间是按「宫殿尺度」画的一整套构件，整体乘 0.6 之后才配得上 1.35 米高的人鱼：
+       原来 7.2 米高的墙、3.4 米半径的屋子，对一条小人鱼来说大得像礼堂。
+       人鱼本身在下面会反向补偿缩放，保持世界身高不变。 */
+    const S = 0.6
+    g.scale.setScalar(S)
 
     /* 房间尺度：站在祭坛上，正面（+z）开门，其余三面用半透的珍珠玻璃围起来，
        既像“屋子”，又能让人从外面看见里面的人鱼公主 */
@@ -893,7 +1263,7 @@ export class MermaidKingdom {
     this.curtain = curtain
 
     /* 室内：暖光 + 一圈珠宝堆（她被困在这里，但仍是公主的待遇） */
-    const lamp = new THREE.PointLight(0xffd9a0, 8, 16, 2)
+    const lamp = new THREE.PointLight(0xffd9a0, 2.2, 8.5, 2)
     lamp.position.set(0, y0 + WALL_H * 0.8, 0)
     g.add(lamp)
     for (let i = 0; i < 14; i++) {
@@ -925,7 +1295,7 @@ export class MermaidKingdom {
     princess.uniforms.uTop.value.set('#ffe7b0')
     princess.uniforms.uTip.value.set('#ffc04d')
     princess.uniforms.uGlow.value.set('#fff0bf')
-    princess.root.scale.setScalar(0.92)
+    princess.root.scale.setScalar(0.92 / S)   // 抵消房间组的缩放，人鱼仍是世界尺度
     const crown = new THREE.Mesh(new THREE.TorusGeometry(0.19, 0.035, 8, 20), this.mats.gold)
     crown.position.set(0, 1.52, 0)
     crown.rotation.x = Math.PI / 2
@@ -992,17 +1362,41 @@ export class MermaidKingdom {
     const palette = ['#7ad4ff', '#a9f0ff', '#ffd9f0', '#c9a6ff', '#9dffd8', '#ffe9a8', '#ff9ec4', '#e8f7ff']
 
     // 钻石（八面体）：最大批，铺满广场
-    gemShape(new THREE.OctahedronGeometry(0.16, 0), diamondMat, 620, 19,
-      0.10, () => palette[randInt(0, palette.length - 1)], () => rand(0.8, 2.0))
+    gemShape(new THREE.OctahedronGeometry(0.22, 0), diamondMat, 900, 19,
+      0.12, () => palette[randInt(0, palette.length - 1)], () => rand(1.1, 2.6))
     // 祖母绿（二十面体）
-    gemShape(new THREE.IcosahedronGeometry(0.15, 0), diamondMat, 340, 20,
-      0.08, () => ['#8dffc9', '#4fd6a0', '#b8ffe6'][randInt(0, 2)], () => rand(0.8, 1.8))
+    gemShape(new THREE.IcosahedronGeometry(0.20, 0), diamondMat, 520, 20,
+      0.10, () => ['#8dffc9', '#4fd6a0', '#b8ffe6'][randInt(0, 2)], () => rand(1.1, 2.4))
     // 珍珠
-    gemShape(new THREE.SphereGeometry(0.13, 10, 8), pearlMat, 360, 21,
-      0.06, () => ['#fff6e8', '#ffe8f2', '#e6f4ff', '#fff0c8'][randInt(0, 3)], () => rand(0.85, 1.9))
+    gemShape(new THREE.SphereGeometry(0.18, 10, 8), pearlMat, 560, 21,
+      0.08, () => ['#fff6e8', '#ffe8f2', '#e6f4ff', '#fff0c8'][randInt(0, 3)], () => rand(1.2, 2.5))
     // 金币（薄圆柱）
     const coinGeo = new THREE.CylinderGeometry(0.1, 0.1, 0.022, 10)
-    gemShape(coinGeo, coinMat, 420, 22, 0.05, () => '#ffcf5e', () => rand(0.9, 1.8))
+    gemShape(coinGeo, coinMat, 640, 22, 0.06, () => '#ffcf5e', () => rand(1.2, 2.4))
+
+    // ---- 宝石丘：主街上几堆成堆的珠宝，比均匀撒一层更像「铺满」 ----
+    const pileAt = (x, z, n, spread) => {
+      const grp = new THREE.Group()
+      const baseY = bedHeight(x, z)
+      for (let i = 0; i < n; i++) {
+        const a = rand(0, Math.PI * 2)
+        const rr = Math.sqrt(Math.random()) * spread
+        const h = rand(0, 0.9) * (1 - rr / spread)
+        const m = new THREE.Mesh(
+          new THREE.OctahedronGeometry(rand(0.16, 0.34), 0), diamondMat)
+        m.position.set(x + Math.cos(a) * rr, baseY + 0.12 + h, z + Math.sin(a) * rr)
+        m.rotation.set(rand(0, 3), rand(0, 3), rand(0, 3))
+        grp.add(m)
+        grp.userData.dynamic = false
+      }
+      this.scene.add(grp)
+      return grp
+    }
+    const pz = KINGDOM.palace.z
+    for (let i = 0; i < 8; i++) {
+      const side = i % 2 ? 1 : -1
+      pileAt(p.x + side * rand(7, 13), pz + 26 + Math.floor(i / 2) * 13, 34, rand(1.2, 2.2))
+    }
 
     // ---- 宝箱：几个打开的箱子，珠子从里面淌出来 ----
     const chestAt = (x, z, rotY) => {
@@ -1107,9 +1501,15 @@ export class MermaidKingdom {
   buildDecor() {
     const g = new THREE.Group()
     const coralMats = [this.mats.coral, this.mats.coral2, this.mats.violet]
-    for (let i = 0; i < 220; i++) {
+    /* 早先 220 丛珊瑚是按面积均匀撒在 24~230 米上的，
+       结果九成都落在城外，城里反倒空着。现在分成城内 / 城外两批：
+       城内密一些，把房子之间的空地填满；城外稀疏，做远景。 */
+    const spots = []
+    for (let i = 0; i < 170; i++) spots.push(rand(26, 112))
+    for (let i = 0; i < 130; i++) spots.push(rand(112, 235))
+    for (let i = 0; i < spots.length; i++) {
       const a = rand(0, Math.PI * 2)
-      const r = rand(24, 230)
+      const r = spots[i]
       const x = KINGDOM.city.x + Math.cos(a) * r
       const z = KINGDOM.city.z + Math.sin(a) * r * 0.92
       const y = bedHeight(x, z)
@@ -1407,9 +1807,9 @@ export class MermaidKingdom {
   updateCameraFog(dt) {
     const under = clamp((2.0 - this.camera.position.y) / 2.0, 0, 1)
     this.underK = under
-    const fogCol = new THREE.Color(0x9cd8e8).lerp(new THREE.Color(0x0b3550), under)
+    const fogCol = new THREE.Color(0x9cd8e8).lerp(new THREE.Color(0x135070), under)
     this.scene.fog.color.copy(fogCol)
-    this.scene.fog.density = 0.0035 + under * 0.0085
+    this.scene.fog.density = 0.0032 + under * 0.0052
     this.scene.background.copy(fogCol)
     this.sea.visible = true
     // 光柱 / 气泡只在水下有意义
@@ -1592,6 +1992,8 @@ export class MermaidKingdom {
     updateKingdomShaders(t)
     this.sky.visible = this.camera.position.y > -1.5
     this.sea.material.uniforms.uTime.value = t
+    this.sea.material.uniforms.uFog.value.copy(this.scene.fog.color)
+    this.sea.material.uniforms.uFogDensity.value = this.scene.fog.density
     this.seabed.material.uniforms.uTime.value = t
     this.seabed.material.uniforms.uCam.value.copy(this.camera.position)
     this.raysMat.uniforms.uTime.value = t
@@ -1688,10 +2090,11 @@ export class MermaidKingdom {
       if (this.princess) {
         const a = k * Math.PI * 1.2
         const home = this.princessHome || { x: 0, y: 1.1, z: 0 }
-        const r = 2.0 + k * 2.6
+        // 半径按世界尺度给，再除回房间组的缩放
+        const r = (2.0 + k * 2.6) / S
         this.princess.root.position.set(
           home.x + Math.sin(a) * r,
-          home.y + k * 3.4,
+          home.y + (k * 3.2) / S,
           home.z + Math.cos(a) * r
         )
         this.princess.root.rotation.y = a + Math.PI
