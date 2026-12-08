@@ -78,7 +78,7 @@ function onJewelFragments(n, t) {
 }
 function onKeyReady() {
   jewelKey.value = true
-  showToast('钥匙已合成：前往宫殿前的囚笼', 'success')
+  showToast('钥匙已合成：前往宫殿中央的房间', 'success')
 }
 function onRescueStart() {
   showToast('钥匙插入锁孔，牢门正在打开……', 'success')
