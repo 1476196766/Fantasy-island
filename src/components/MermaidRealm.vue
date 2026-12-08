@@ -1,0 +1,467 @@
+<script setup>
+/**
+ * ============================================================
+ *  人鱼王国 · 界面层
+ * ------------------------------------------------------------
+ *  · 下方字幕框：浪花虚线边框 + 珍珠 + 贝壳，逐字显示，左键翻页
+ *  · 中央技能卡：对白说完后亮起，点击收下
+ *  · 右上角钥匙碎片进度、拾取提示、钥匙合成、救出公主结算
+ *  所有点击都落到底层 canvas 上（本组件整体 pointer-events:none），
+ *  由引擎统一转发给水下场景，避免两套输入打架。
+ * ============================================================
+ */
+import { ref, watch, computed, onUnmounted } from 'vue'
+
+const props = defineProps({
+  dialogue: { type: Object, default: () => ({ active: false, lines: [], index: 0, kind: '' }) },
+  card: { type: Boolean, default: false },
+  hint: { type: String, default: '' },
+  fragments: { type: Number, default: 0 },
+  target: { type: Number, default: 20000 },
+  hasKey: { type: Boolean, default: false },
+  pickup: { type: Object, default: null },
+  missionDone: { type: Boolean, default: false },
+  phase: { type: String, default: '' },
+})
+const emit = defineEmits(['leave'])
+
+const shown = ref('')
+let typer = 0
+watch(
+  () => [props.dialogue.active, props.dialogue.index, props.dialogue.kind],
+  () => {
+    clearInterval(typer)
+    shown.value = ''
+    const line = props.dialogue.lines?.[props.dialogue.index] || ''
+    if (!props.dialogue.active || !line) return
+    let i = 0
+    typer = setInterval(() => {
+      i += 2
+      shown.value = line.slice(0, i)
+      if (i >= line.length) clearInterval(typer)
+    }, 34)
+  },
+  { immediate: true }
+)
+onUnmounted(() => clearInterval(typer))
+
+const page = computed(() => `${Math.min(props.dialogue.index + 1, props.dialogue.lines?.length || 1)} / ${props.dialogue.lines?.length || 1}`)
+const pct = computed(() => Math.min(100, (props.fragments / props.target) * 100))
+const showHud = computed(() => props.phase && props.phase !== 'intro' && props.phase !== 'card')
+const fmt = (n) => n.toLocaleString('en-US')
+const pearls = [8, 22, 38, 50, 62, 78, 92]
+</script>
+
+<template>
+  <div class="realm-ui">
+    <!-- ==================== 字幕 ==================== -->
+    <transition name="sub">
+      <div v-if="dialogue.active" class="sub-wrap">
+        <div class="sub-frame">
+          <span class="foam" aria-hidden="true"></span>
+          <span v-for="p in pearls" :key="p" class="pearl" :style="{ left: p + '%' }" aria-hidden="true"></span>
+          <svg class="shell shell-l" viewBox="0 0 40 34" aria-hidden="true">
+            <defs><linearGradient id="shg1" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stop-color="#ffe9f3" /><stop offset="1" stop-color="#ffb9d4" />
+            </linearGradient></defs>
+            <path d="M20 32C8 26 2 18 2 10 2 4 8 1 20 1s18 3 18 9c0 8-6 16-18 22Z" fill="url(#shg1)" stroke="#fff6fb" stroke-width="1.4" />
+            <path d="M20 30V4M11 27 14 5M29 27 26 5M5 18 12 12M35 18 28 12" stroke="#fff" stroke-width="1" opacity=".8" fill="none" />
+          </svg>
+          <svg class="shell shell-r" viewBox="0 0 40 34" aria-hidden="true">
+            <path d="M20 32C8 26 2 18 2 10 2 4 8 1 20 1s18 3 18 9c0 8-6 16-18 22Z" fill="url(#shg1)" stroke="#fff6fb" stroke-width="1.4" />
+            <path d="M20 30V4M11 27 14 5M29 27 26 5M5 18 12 12M35 18 28 12" stroke="#fff" stroke-width="1" opacity=".8" fill="none" />
+          </svg>
+          <p class="sub-text">{{ shown }}<span class="caret">▍</span></p>
+          <div class="sub-foot">
+            <span class="page">{{ page }}</span>
+            <span class="next">点击鼠标左键 · 继续</span>
+          </div>
+        </div>
+      </div>
+    </transition>
+
+    <!-- ==================== 技能卡 ==================== -->
+    <transition name="card">
+      <div v-if="card" class="card-wrap">
+        <div class="card-glow"></div>
+        <div class="skill-card">
+          <div class="sc-shine"></div>
+          <div class="sc-badge">SKILL</div>
+          <svg class="sc-icon" viewBox="0 0 120 120" aria-hidden="true">
+            <defs>
+              <linearGradient id="tailg" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0" stop-color="#b8fff2" /><stop offset="0.55" stop-color="#7fe6ff" /><stop offset="1" stop-color="#ff9ed6" />
+              </linearGradient>
+            </defs>
+            <circle cx="60" cy="60" r="52" fill="none" stroke="rgba(255,255,255,.55)" stroke-width="1.2" stroke-dasharray="3 5" />
+            <path d="M60 22c-9 0-16 7-16 16 0 8 5 13 9 17 4 4 5 8 5 12v14" fill="none" stroke="url(#tailg)" stroke-width="9" stroke-linecap="round" />
+            <path d="M60 81c-14 3-26 13-30 25 10-4 20-6 30-4 10-2 20 0 30 4-4-12-16-22-30-25Z" fill="url(#tailg)" opacity=".92" />
+            <circle cx="57" cy="34" r="2.2" fill="#0b3550" />
+          </svg>
+          <h3 class="sc-name">潜水技能</h3>
+          <div class="sc-sub">MERMAID&nbsp;DIVE</div>
+          <p class="sc-desc">化为人鱼之身，自由潜入深海</p>
+          <div class="sc-tip">点击收下</div>
+        </div>
+      </div>
+    </transition>
+
+    <!-- ==================== 操作提示 ==================== -->
+    <transition name="sub">
+      <div v-if="hint && !card" class="hint">{{ hint }}</div>
+    </transition>
+
+    <!-- ==================== 碎片进度 ==================== -->
+    <transition name="fade">
+      <div v-if="showHud" class="frag-hud">
+        <div class="fh-top">
+          <svg class="fh-gem" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 2 21 9l-9 13L3 9Z" fill="#8fe8ff" stroke="#eafcff" stroke-width="1.2" />
+            <path d="M3 9h18M12 2v20" stroke="rgba(255,255,255,.65)" stroke-width="0.9" />
+          </svg>
+          <span class="fh-label">钥匙碎片</span>
+          <span class="fh-num">{{ fmt(fragments) }}<i>/{{ fmt(target) }}</i></span>
+        </div>
+        <div class="fh-bar"><div class="fh-fill" :style="{ width: pct + '%' }"></div></div>
+        <div v-if="hasKey" class="fh-key">🗝 钥匙已合成 · 前往囚笼</div>
+      </div>
+    </transition>
+
+    <!-- ==================== 拾取提示 ==================== -->
+    <transition name="pick">
+      <div v-if="pickup" :key="pickup.stamp" class="pickup">
+        <span class="pk-dot" :style="{ background: pickup.color, boxShadow: '0 0 14px ' + pickup.color }"></span>
+        拾取 {{ pickup.name }}
+        <b>+{{ pickup.value }}</b>
+        <em>碎片</em>
+      </div>
+    </transition>
+
+    <!-- ==================== 结算 ==================== -->
+    <transition name="fade">
+      <div v-if="missionDone" class="done-wrap">
+        <div class="done-card">
+          <div class="done-crest">🧜‍♀️</div>
+          <h2>公主获救</h2>
+          <p>你打开了海底的牢笼，人鱼王国重归安宁。<br />深海的珠宝，从此都记得你的名字。</p>
+          <button class="done-btn" @click="emit('leave')">返回海面</button>
+        </div>
+      </div>
+    </transition>
+
+    <!-- ==================== 常驻退出 ==================== -->
+    <button v-if="!missionDone" class="leave-btn" @click="emit('leave')">离开人鱼王国</button>
+  </div>
+</template>
+
+<style scoped>
+.realm-ui {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 44;
+  font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+}
+
+/* ---------------- 字幕 ---------------- */
+.sub-wrap {
+  position: absolute;
+  left: 50%;
+  bottom: 46px;
+  transform: translateX(-50%);
+  width: min(860px, 86vw);
+}
+.sub-frame {
+  position: relative;
+  padding: 26px 42px 18px;
+  border-radius: 26px;
+  background: linear-gradient(180deg, rgba(9, 46, 78, 0.82), rgba(5, 24, 44, 0.92));
+  border: 2px solid rgba(226, 248, 255, 0.55);
+  box-shadow:
+    0 0 0 6px rgba(160, 232, 255, 0.10),
+    0 0 34px rgba(96, 214, 255, 0.28),
+    inset 0 0 30px rgba(120, 220, 255, 0.10);
+  backdrop-filter: blur(6px);
+}
+/* 泡沫/浪花：虚线圆点绕一圈，读起来就是一串气泡 */
+.foam {
+  position: absolute;
+  inset: -9px;
+  border-radius: 32px;
+  border: 4px dotted rgba(232, 250, 255, 0.55);
+  pointer-events: none;
+}
+.pearl {
+  position: absolute;
+  top: -10px;
+  width: 9px;
+  height: 9px;
+  margin-left: -4px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 34% 30%, #fff, #d8f4ff 55%, #8fd6f0);
+  box-shadow: 0 0 8px rgba(180, 240, 255, 0.9);
+}
+.pearl:nth-child(even) { top: auto; bottom: -10px; background: radial-gradient(circle at 34% 30%, #fff, #ffe8f2 55%, #f0a8c8); }
+.shell {
+  position: absolute;
+  width: 34px;
+  height: 30px;
+  top: -17px;
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.35));
+}
+.shell-l { left: 14px; transform: rotate(-14deg); }
+.shell-r { right: 14px; transform: rotate(14deg) scaleX(-1); }
+
+.sub-text {
+  margin: 0;
+  min-height: 3.4em;
+  font-size: 19px;
+  line-height: 1.75;
+  color: #eafaff;
+  text-shadow: 0 0 12px rgba(120, 220, 255, 0.45), 0 1px 2px rgba(0, 0, 0, 0.6);
+  letter-spacing: 0.6px;
+}
+.caret {
+  color: #9fe8ff;
+  animation: blink 0.9s steps(1) infinite;
+  margin-left: 2px;
+}
+@keyframes blink { 50% { opacity: 0; } }
+.sub-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 10px;
+  font-size: 12px;
+  color: #9ec8dd;
+}
+.next { opacity: 0.85; animation: breathe 2.4s ease-in-out infinite; }
+@keyframes breathe { 50% { opacity: 0.45; } }
+
+.sub-enter-active, .sub-leave-active { transition: opacity .35s, transform .35s; }
+.sub-enter-from, .sub-leave-to { opacity: 0; transform: translateX(-50%) translateY(16px); }
+.sub-leave-active { position: absolute; left: 50%; transform: translateX(-50%); }
+.sub-enter-from, .sub-leave-to { transform: translateX(-50%) translateY(16px); }
+
+/* ---------------- 技能卡 ---------------- */
+.card-wrap {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -54%);
+  pointer-events: none;
+}
+.card-glow {
+  position: absolute;
+  inset: -120px;
+  background: radial-gradient(circle, rgba(120, 226, 255, 0.32), transparent 62%);
+  filter: blur(10px);
+  animation: pulseGlow 2.6s ease-in-out infinite;
+}
+@keyframes pulseGlow { 50% { opacity: 0.55; transform: scale(1.08); } }
+.skill-card {
+  position: relative;
+  width: 268px;
+  padding: 26px 22px 20px;
+  border-radius: 20px;
+  text-align: center;
+  color: #06364f;
+  background: linear-gradient(165deg, #ffffff 0%, #e8fbff 42%, #ffe9f4 100%);
+  border: 2px solid rgba(255, 255, 255, 0.95);
+  box-shadow:
+    0 0 0 1px rgba(120, 220, 255, 0.5),
+    0 18px 50px rgba(0, 30, 60, 0.55),
+    0 0 60px rgba(120, 226, 255, 0.45);
+  overflow: hidden;
+}
+.sc-shine {
+  position: absolute;
+  top: -60%;
+  left: -30%;
+  width: 60%;
+  height: 220%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.85), transparent);
+  transform: rotate(18deg);
+  animation: shine 3.2s ease-in-out infinite;
+}
+@keyframes shine {
+  0% { left: -40%; }
+  60%, 100% { left: 120%; }
+}
+.sc-badge {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  font-size: 10px;
+  letter-spacing: 2px;
+  color: #2a89b8;
+  border: 1px solid rgba(60, 170, 210, 0.4);
+  border-radius: 999px;
+  padding: 2px 8px;
+  background: rgba(255, 255, 255, 0.7);
+}
+.sc-icon { width: 108px; height: 108px; display: block; margin: 2px auto 6px; }
+.sc-name { margin: 0; font-size: 24px; letter-spacing: 3px; color: #0a4767; }
+.sc-sub {
+  font-size: 10px;
+  letter-spacing: 3px;
+  color: #5aa8c8;
+  margin-top: 4px;
+}
+.sc-desc { margin: 12px 0 14px; font-size: 13px; color: #2a6b88; line-height: 1.6; }
+.sc-tip {
+  display: inline-block;
+  font-size: 12px;
+  color: #fff;
+  padding: 5px 16px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #4ec8ec, #77e0d0);
+  box-shadow: 0 4px 14px rgba(78, 200, 236, 0.5);
+  animation: breathe 1.8s ease-in-out infinite;
+}
+.card-enter-active { transition: opacity .45s, transform .45s cubic-bezier(.2, 1.4, .4, 1); }
+.card-enter-from { opacity: 0; transform: translate(-50%, -54%) scale(0.72) rotate(-6deg); }
+.card-leave-active { transition: opacity .3s; }
+.card-leave-to { opacity: 0; }
+
+/* ---------------- 提示 ---------------- */
+.hint {
+  position: absolute;
+  left: 50%;
+  bottom: 170px;
+  transform: translateX(-50%);
+  padding: 8px 20px;
+  border-radius: 999px;
+  font-size: 13px;
+  color: #dff8ff;
+  background: rgba(6, 38, 62, 0.66);
+  border: 1px solid rgba(150, 226, 255, 0.35);
+  box-shadow: 0 0 18px rgba(90, 200, 255, 0.25);
+  transition: opacity .3s;
+}
+
+/* ---------------- 碎片 ---------------- */
+.frag-hud {
+  position: absolute;
+  top: 22px;
+  right: 24px;
+  width: 264px;
+  padding: 12px 14px 11px;
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(8, 44, 72, 0.78), rgba(5, 26, 46, 0.86));
+  border: 1px solid rgba(160, 230, 255, 0.3);
+  box-shadow: 0 8px 26px rgba(0, 20, 40, 0.45);
+  backdrop-filter: blur(4px);
+}
+.fh-top { display: flex; align-items: center; gap: 7px; }
+.fh-gem { width: 16px; height: 16px; }
+.fh-label { font-size: 12px; color: #a9d6e8; letter-spacing: 1px; }
+.fh-num {
+  margin-left: auto;
+  font-size: 15px;
+  font-weight: 600;
+  color: #eafaff;
+  font-family: Consolas, monospace;
+}
+.fh-num i { font-style: normal; font-size: 11px; color: #7fa9bd; }
+.fh-bar {
+  margin-top: 8px;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+.fh-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #4ec8ec, #8ff2e8 60%, #ffd27a);
+  box-shadow: 0 0 10px rgba(110, 226, 255, 0.8);
+  transition: width .3s ease;
+}
+.fh-key {
+  margin-top: 8px;
+  font-size: 12px;
+  color: #ffe4a3;
+  text-shadow: 0 0 10px rgba(255, 200, 90, 0.5);
+}
+
+/* ---------------- 拾取 ---------------- */
+.pickup {
+  position: absolute;
+  left: 50%;
+  bottom: 150px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 20px;
+  border-radius: 999px;
+  font-size: 15px;
+  color: #f2feff;
+  background: rgba(6, 40, 66, 0.8);
+  border: 1px solid rgba(180, 240, 255, 0.4);
+  box-shadow: 0 0 24px rgba(110, 220, 255, 0.35);
+}
+.pickup b { color: #ffe08a; font-size: 17px; }
+.pickup em { font-style: normal; font-size: 11px; color: #9fd0e4; }
+.pk-dot { width: 10px; height: 10px; border-radius: 50%; }
+.pick-enter-active { transition: opacity .2s, transform .25s; }
+.pick-leave-active { transition: opacity .5s, transform .5s; }
+.pick-enter-from { opacity: 0; transform: translateX(-50%) translateY(10px); }
+.pick-leave-to { opacity: 0; transform: translateX(-50%) translateY(-18px); }
+
+/* ---------------- 结算 ---------------- */
+.done-wrap {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(ellipse at 50% 45%, rgba(8, 60, 96, 0.55), rgba(2, 12, 24, 0.9));
+  pointer-events: auto;
+}
+.done-card {
+  text-align: center;
+  padding: 38px 48px 32px;
+  border-radius: 24px;
+  background: linear-gradient(170deg, rgba(14, 62, 96, 0.9), rgba(6, 26, 46, 0.95));
+  border: 2px solid rgba(180, 240, 255, 0.4);
+  box-shadow: 0 0 60px rgba(90, 200, 255, 0.35);
+  color: #eafaff;
+}
+.done-crest { font-size: 42px; }
+.done-card h2 { margin: 8px 0 10px; font-size: 26px; letter-spacing: 4px; }
+.done-card p { margin: 0 0 22px; font-size: 14px; line-height: 1.9; color: #b9d9e8; }
+.done-btn {
+  pointer-events: auto;
+  cursor: pointer;
+  border: none;
+  padding: 10px 34px;
+  border-radius: 999px;
+  font-size: 15px;
+  letter-spacing: 2px;
+  color: #053248;
+  background: linear-gradient(90deg, #8ff2e8, #ffe08a);
+  box-shadow: 0 8px 24px rgba(140, 240, 230, 0.4);
+}
+.done-btn:hover { filter: brightness(1.08); }
+
+.leave-btn {
+  pointer-events: auto;
+  position: absolute;
+  right: 24px;
+  bottom: 24px;
+  cursor: pointer;
+  border: 1px solid rgba(180, 230, 255, 0.4);
+  background: rgba(6, 34, 56, 0.66);
+  color: #cfeaf5;
+  font-size: 12px;
+  padding: 8px 16px;
+  border-radius: 999px;
+  backdrop-filter: blur(4px);
+}
+.leave-btn:hover { background: rgba(10, 50, 80, 0.85); }
+
+.fade-enter-active, .fade-leave-active { transition: opacity .4s; }
+.fade-enter-from, .fade-leave-to { opacity: 0; }
+</style>
