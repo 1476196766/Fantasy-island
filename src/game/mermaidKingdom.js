@@ -691,7 +691,8 @@ export class MermaidKingdom {
     put(g, new THREE.CylinderGeometry(6.0, 7.6, 1.0, 24), this.mats.gold, 0, 41.4, 0)
     put(g, new THREE.ConeGeometry(4.6, 6.2, 16), this.mats.gold, 0, 45.0, 0)
     put(g, new THREE.ConeGeometry(2.4, 9, 14), this.mats.gold, 0, 47.5, 0)
-    put(g, new THREE.SphereGeometry(1.5, 18, 14), this.mats.window, 0, 51.6, 0)
+    const crownOrb = put(g, new THREE.SphereGeometry(1.5, 18, 14), this.mats.window, 0, 51.6, 0)
+    this.crownOrb = crownOrb
     // 冠上的八颗明珠
     for (let i = 0; i < 8; i++) {
       const a = (i / 8) * Math.PI * 2
@@ -1591,6 +1592,12 @@ export class MermaidKingdom {
     this.seabed.material.uniforms.uFogColor.value.copy(this.scene.fog.color)
     if (this.bubblesMat) this.bubblesMat.uniforms.uTime.value = t
     this.sky.position.copy(this.camera.position)
+
+    // 宫殿顶上的明珠：缓慢一起一伏，远远就能认出来
+    if (this.crownOrb) {
+      const s1 = 1 + Math.sin(t * 1.1) * 0.06
+      this.crownOrb.scale.setScalar(s1)
+    }
 
     // 广场的两道光环：缓慢呼吸，像城在“活着”
     if (this.plazaRings) {
