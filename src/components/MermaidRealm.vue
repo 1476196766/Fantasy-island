@@ -202,6 +202,15 @@ const pearls = [8, 22, 38, 50, 62, 78, 92]
   box-shadow: 0 0 8px rgba(180, 240, 255, 0.9);
 }
 .pearl:nth-child(even) { top: auto; bottom: -10px; background: radial-gradient(circle at 34% 30%, #fff, #ffe8f2 55%, #f0a8c8); }
+/* 珍珠一颗一颗地亮，像自己会呼吸：错开延迟，避免整排同时闪 */
+.pearl { animation: pearlGlow 3.2s ease-in-out infinite; }
+.pearl:nth-child(2n) { animation-delay: .7s; }
+.pearl:nth-child(3n) { animation-delay: 1.5s; }
+.pearl:nth-child(5n) { animation-delay: 2.2s; }
+@keyframes pearlGlow {
+  0%, 100% { box-shadow: 0 0 8px rgba(180, 240, 255, 0.85); }
+  50% { box-shadow: 0 0 16px rgba(220, 250, 255, 1), 0 0 4px rgba(255, 255, 255, 0.9); }
+}
 .shell {
   position: absolute;
   width: 34px;
