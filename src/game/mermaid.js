@@ -20,6 +20,8 @@
 import * as THREE from 'three'
 import { clone as skeletonClone } from 'three/addons/utils/SkeletonUtils.js'
 
+const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v)
+
 /* ---------------- 尾巴外形（归一化：脚底 y=0，身高 1.0） ----------------
  * 胯部 0.50 → 顺腿而下 → 到脚踝处向后翻 → 尾柄抬起 → 尾鳍接在尾柄末端
  * 半径同样按身高归一：胯部 0.09、尾尖 0.013（约等于胯宽的一半）
@@ -379,10 +381,17 @@ export function createMermaid(heroRoot, opts = {}) {
       leanCur += (target - leanCur) * Math.min(1, dt * 2.6)
       visual.rotation.x = leanCur
 
+      /* 摆动频率跟着速度走：慢游时尾巴懒洋洋，冲刺时拍得快 */
+      const speedK = clamp01((s.speed || 0) / 12)
+      uniforms.uTime.value = t * (0.85 + speedK * 0.9)
+
       /* 静止时轻微上下浮沉，游动时随尾摆有一点侧倾，像真的在水里 */
       const bob = Math.sin(t * 1.4) * 0.012 * bodyH * k
       visual.position.y = hipY + bob
-      visual.rotation.z = moving ? Math.sin(t * 5.2) * 0.05 : Math.sin(t * 0.9) * 0.03
+      const roll = Math.sin(t * (4.2 + speedK * 2.6)) * (0.03 + speedK * 0.06)
+      visual.rotation.z = moving ? roll : Math.sin(t * 0.9) * 0.03
+      /* 转弯时上半身先倒一点，尾巴再跟上 —— 只是视觉上的惯性 */
+      visual.rotation.y = (s.turn || 0) * 0.12
     },
     dispose() {
       tailGeo.dispose()
