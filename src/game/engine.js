@@ -18,6 +18,8 @@ import { BOAT_CUT_GLSL } from './water.js'
 import { createFishingFX } from './fishingShader.js'
 import { installObjectShaders, updateObjectShaders } from './objectShaders.js'
 import { MysticZone, TUNNEL } from './mystic.js'
+import { MermaidKingdom } from './mermaidKingdom.js'
+import { DIALOGUE_INTRO } from './kingdomConfig.js'
 import { Fish, FishSchool, Jellyfish, Turtle, Shark, Eel, Seagull } from './creatures.js'
 import { createBoat } from './boat.js'
 import { rand, randInt, clamp, smoothLerp, makeFoamTexture, makeWakeTexture } from './utils.js'
@@ -253,6 +255,7 @@ export class FishingGame {
     this.enteringMystic = false
     this.enterT = 0
     this.mermaidRealm = false
+    this.kingdom = null          // 人鱼王国场景（首次进入时创建，之后复用）
     this.inMysticLull = false   // 是否处在「人鱼王国的长昼」里（回海面时恢复昼夜/海啸）
     this.fish = []
     this.schools = []
@@ -632,6 +635,13 @@ export class FishingGame {
     this.onKeyDown = (e) => {
       const k = e.key.toLowerCase()
       if (['w', 'a', 's', 'd', ' ', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) e.preventDefault()
+      // ---- 人鱼王国：按键全部交给水下场景（WASD 游动 / 空格拾取） ----
+      if (this.mermaidRealm && this.kingdom) {
+        if (k === 'escape') { e.preventDefault(); this.hooks.togglePause(); return }
+        if (k === 'tab') { e.preventDefault(); return }
+        this.kingdom.onKey(k, true)
+        return
+      }
       if (k === 'tab') {
         e.preventDefault()
         // 商店区域内：Tab 打开/关闭购买升级界面
@@ -667,9 +677,23 @@ export class FishingGame {
       }
       this.keys.add(k)
     }
-    this.onKeyUp = (e) => this.keys.delete(e.key.toLowerCase())
+    this.onKeyUp = (e) => {
+      const k = e.key.toLowerCase()
+      this.keys.delete(k)
+      if (this.mermaidRealm && this.kingdom) this.kingdom.onKey(k, false)
+    }
 
     this.onPointerDown = (e) => {
+      // ---- 人鱼王国：左键推进对白 / 收技能卡，右键拖动看四周 ----
+      if (this.mermaidRealm && this.kingdom) {
+        if (e.button === 0) { this.kingdom.advance(); return }
+        if (e.button === 2) {
+          this.camDragging = true
+          this.camLastX = e.clientX
+          this.camLastY = e.clientY
+        }
+        return
+      }
       if (this.controlLocked || !this.running) return
       if (e.button === 2) {
         this.camDragging = true
@@ -684,6 +708,10 @@ export class FishingGame {
       const dy = e.clientY - this.camLastY
       this.camLastX = e.clientX
       this.camLastY = e.clientY
+      if (this.mermaidRealm && this.kingdom) {
+        this.kingdom.drag(dx, dy)
+        return
+      }
       this.camYaw -= dx * 0.0055
       this.camPitch = clamp(this.camPitch + dy * 0.0045, -0.12, 1.15)
     }
@@ -691,6 +719,11 @@ export class FishingGame {
       if (e.button === 2) this.camDragging = false
     }
     this.onWheel = (e) => {
+      if (this.mermaidRealm && this.kingdom) {
+        e.preventDefault()
+        this.kingdom.zoom(e.deltaY)
+        return
+      }
       if (this.controlLocked || !this.running) return
       e.preventDefault()
       this.camDist = clamp(this.camDist + e.deltaY * 0.014, this.camMinDist, this.camMaxDist)
@@ -703,6 +736,7 @@ export class FishingGame {
       this.camera.updateProjectionMatrix()
       this.renderer.setSize(w, h, false)
       this.composer.setSize(w, h)
+      this.resizeKingdom()
     }
     window.addEventListener('keydown', this.onKeyDown)
     window.addEventListener('keyup', this.onKeyUp)
@@ -762,6 +796,22 @@ export class FishingGame {
             console.error('[engine] 帧更新异常（已跳过，渲染继续）:', err && err.stack ? err.stack : err)
           }
         }
+      }
+      // ---- 人鱼王国：独立的场景与镜头，仍然走同一个后期管线 ----
+      if (this.mermaidRealm && this.kingdom) {
+        try {
+          this.kingdom.update(dt, t)
+        } catch (err) {
+          if (!this._realmError) {
+            this._realmError = err
+            console.error('[engine] 人鱼王国更新异常（已跳过，渲染继续）:', err && err.stack ? err.stack : err)
+          }
+        }
+        updateObjectShaders(t)
+        this.renderPass.scene = this.kingdom.scene
+        this.renderPass.camera = this.kingdom.camera
+        this.composer.render()
+        return
       }
       // 物体着色器统一走时（所有材质共享同一个 uOshTime，只改一个值）
       updateObjectShaders(t)
@@ -1765,8 +1815,47 @@ export class FishingGame {
       this.boat.group.visible = false
       pl.visible = false
       this.enteringMystic = false
+      this.enterRealm()
       this.hooks.onMermaidRealm?.()
     }
+  }
+
+  /* ------------------------------------------------------------
+   *  人鱼王国：首次进入时创建场景（主角模型交给它克隆），
+   *  之后每次进入只重置状态，不重复构建。
+   * ---------------------------------------------------------- */
+  enterRealm() {
+    if (!this.kingdom) {
+      // 先把船上的角色切回站立姿态，再交给王国克隆，这样克隆出来的姿势是干净的
+      this.boat.setRun?.(false)
+      const hero = this.boat.getHero?.()
+      this.kingdom = new MermaidKingdom(hero?.root || null)
+      this.kingdom.hooks = {
+        onDialogue: (d) => this.hooks.onKingdomDialogue?.(d),
+        onSkillCard: (v) => this.hooks.onSkillCard?.(v),
+        onHint: (s) => this.hooks.onKingdomHint?.(s),
+        onPickup: (p) => this.hooks.onJewelPickup?.(p),
+        onFragments: (n, tt) => this.hooks.onJewelFragments?.(n, tt),
+        onKeyReady: () => this.hooks.onKeyReady?.(),
+        onRescueStart: () => this.hooks.onRescueStart?.(),
+        onRescueDone: () => this.hooks.onRescueDone?.(),
+        onDive: () => this.hooks.onDive?.(),
+        onPhase: (p) => this.hooks.onRealmPhase?.(p),
+      }
+      this.resizeKingdom()
+      // 王国自己的材质也吃一遍物体着色器（沙、石、金、玻璃各有一套细节）
+      this.kingdom.startDialogue(DIALOGUE_INTRO, 'intro')
+    } else {
+      this.kingdom.reset()
+    }
+  }
+
+  resizeKingdom() {
+    if (!this.kingdom) return
+    const w = this.canvas.clientWidth || window.innerWidth || 1
+    const h = this.canvas.clientHeight || window.innerHeight || 1
+    this.kingdom.camera.aspect = w / h
+    this.kingdom.camera.updateProjectionMatrix()
   }
 
   /** 从人鱼王国回到海面：船与人都回到神秘海域外侧 */
@@ -1774,6 +1863,11 @@ export class FishingGame {
     this.mermaidRealm = false
     this.enteringMystic = false
     this.enterT = 0
+    // 渲染管线切回海面场景
+    if (this.renderPass) {
+      this.renderPass.scene = this.scene
+      this.renderPass.camera = this.camera
+    }
     // 回到海面：长昼立刻结束，昼夜与海啸恢复运转
     this.endMysticLull()
     this.mystic.endTunnel()
