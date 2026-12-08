@@ -490,7 +490,8 @@ export class MermaidKingdom {
     ringA.rotation.x = -Math.PI / 2
     ringA.position.set(c.x, baseY + 2.7, c.z)
     city.add(ringA)
-    const ringB = new THREE.Mesh(new THREE.TorusGeometry(26, 0.34, 8, 80), this.mats.gold)
+    this.plazaRings = [ringA]
+    const ringB = new THREE.Mesh(new THREE.TorusGeometry(24, 0.30, 8, 80), this.mats.gold)
     ringB.rotation.x = -Math.PI / 2
     ringB.position.set(c.x, baseY + 2.75, c.z)
     city.add(ringB)
