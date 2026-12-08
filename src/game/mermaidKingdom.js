@@ -1362,17 +1362,17 @@ export class MermaidKingdom {
     const palette = ['#7ad4ff', '#a9f0ff', '#ffd9f0', '#c9a6ff', '#9dffd8', '#ffe9a8', '#ff9ec4', '#e8f7ff']
 
     // 钻石（八面体）：最大批，铺满广场
-    gemShape(new THREE.OctahedronGeometry(0.22, 0), diamondMat, 900, 19,
-      0.12, () => palette[randInt(0, palette.length - 1)], () => rand(1.1, 2.6))
+    gemShape(new THREE.OctahedronGeometry(0.20, 0), diamondMat, 700, 19,
+      0.12, () => palette[randInt(0, palette.length - 1)], () => rand(0.9, 2.0))
     // 祖母绿（二十面体）
-    gemShape(new THREE.IcosahedronGeometry(0.20, 0), diamondMat, 520, 20,
-      0.10, () => ['#8dffc9', '#4fd6a0', '#b8ffe6'][randInt(0, 2)], () => rand(1.1, 2.4))
+    gemShape(new THREE.IcosahedronGeometry(0.18, 0), diamondMat, 400, 20,
+      0.10, () => ['#8dffc9', '#4fd6a0', '#b8ffe6'][randInt(0, 2)], () => rand(0.9, 1.9))
     // 珍珠
-    gemShape(new THREE.SphereGeometry(0.18, 10, 8), pearlMat, 560, 21,
-      0.08, () => ['#fff6e8', '#ffe8f2', '#e6f4ff', '#fff0c8'][randInt(0, 3)], () => rand(1.2, 2.5))
+    gemShape(new THREE.SphereGeometry(0.16, 10, 8), pearlMat, 440, 21,
+      0.08, () => ['#fff6e8', '#ffe8f2', '#e6f4ff', '#fff0c8'][randInt(0, 3)], () => rand(1.0, 2.0))
     // 金币（薄圆柱）
     const coinGeo = new THREE.CylinderGeometry(0.1, 0.1, 0.022, 10)
-    gemShape(coinGeo, coinMat, 640, 22, 0.06, () => '#ffcf5e', () => rand(1.2, 2.4))
+    gemShape(coinGeo, coinMat, 500, 22, 0.06, () => '#ffcf5e', () => rand(1.0, 2.0))
 
     // ---- 宝石丘：主街上几堆成堆的珠宝，比均匀撒一层更像「铺满」 ----
     const pileAt = (x, z, n, spread) => {
@@ -1501,6 +1501,13 @@ export class MermaidKingdom {
   buildDecor() {
     const g = new THREE.Group()
     const coralMats = [this.mats.coral, this.mats.coral2, this.mats.violet]
+    /* 海草、贝壳的材质提到循环外：原来是每丛海草就 new 一个材质，
+       三百丛就是三百个独立材质，既浪费也挡住了后面的几何合并 */
+    const kelpA = patchKingdomMaterial(new THREE.MeshStandardMaterial({ color: 0x2f9c74, roughness: 0.75 }), 'coral')
+    const kelpB = patchKingdomMaterial(new THREE.MeshStandardMaterial({ color: 0x3fb98a, roughness: 0.75 }), 'coral')
+    const shellMat = patchKingdomMaterial(new THREE.MeshStandardMaterial({
+      color: 0xf6dfe6, roughness: 0.40, metalness: 0.20, side: THREE.DoubleSide,
+    }), 'pearl')
     /* 早先 220 丛珊瑚是按面积均匀撒在 24~230 米上的，
        结果九成都落在城外，城里反倒空着。现在分成城内 / 城外两批：
        城内密一些，把房子之间的空地填满；城外稀疏，做远景。 */
@@ -1529,10 +1536,7 @@ export class MermaidKingdom {
       } else if (kind === 1) {
         // 海草：细长锥体，随水摆（静态摆一个角度）
         const h = rand(2.4, 7)
-        const c = new THREE.Mesh(
-          new THREE.ConeGeometry(rand(0.12, 0.26), h, 4),
-          patchKingdomMaterial(new THREE.MeshStandardMaterial({ color: i % 2 ? 0x2f9c74 : 0x3fb98a, roughness: 0.75 }), 'coral')
-        )
+        const c = new THREE.Mesh(new THREE.ConeGeometry(rand(0.12, 0.26), h, 4), i % 2 ? kelpA : kelpB)
         c.position.set(x, y + h / 2, z)
         c.rotation.z = rand(-0.22, 0.22)
         c.rotation.x = rand(-0.22, 0.22)
@@ -1541,7 +1545,7 @@ export class MermaidKingdom {
         // 扇贝：半圆薄片
         const s = new THREE.Mesh(
           new THREE.SphereGeometry(rand(0.6, 1.5), 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.45),
-          patchKingdomMaterial(new THREE.MeshStandardMaterial({ color: 0xf6dfe6, roughness: 0.4, metalness: 0.2, side: THREE.DoubleSide }), 'pearl')
+          shellMat
         )
         s.position.set(x, y + 0.2, z)
         s.rotation.set(rand(-0.2, 0.2), rand(0, 3), rand(-0.2, 0.2))
@@ -1549,6 +1553,7 @@ export class MermaidKingdom {
         g.add(s)
       }
     }
+    mergeStaticGroup(g)
     this.scene.add(g)
   }
 
