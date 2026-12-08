@@ -122,6 +122,7 @@ export class MermaidKingdom {
     this.pos = new THREE.Vector3(KINGDOM.island.x, ISLAND_TOP, KINGDOM.island.z)
     this.vel = new THREE.Vector3()
     this.yaw = Math.PI
+    this.turn = 0
     this.camYaw = 0          // 0 = 朝向 -Z（面向城市）
     this.camPitch = 0.22
     this.camDist = 7.2
@@ -1472,7 +1473,12 @@ export class MermaidKingdom {
       // 朝向：平滑转到移动方向（只看水平分量，垂直不影响朝向）
       const targetYaw = Math.atan2(this.vel.x, this.vel.z)
       if (Math.hypot(this.vel.x, this.vel.z) > 0.4) {
-        this.yaw = this.yaw + Math.atan2(Math.sin(targetYaw - this.yaw), Math.cos(targetYaw - this.yaw)) * Math.min(1, dt * 3.4)
+        const delta = Math.atan2(Math.sin(targetYaw - this.yaw), Math.cos(targetYaw - this.yaw))
+        this.yaw = this.yaw + delta * Math.min(1, dt * 3.4)
+        // 记下这一帧转了多少，给身体做一点惯性侧倒
+        this.turn = this.turn * 0.82 + (delta / Math.max(dt, 0.001)) * 0.18
+      } else {
+        this.turn = (this.turn || 0) * 0.9
       }
     } else {
       this.vel.multiplyScalar(Math.max(0, 1 - dt * 2.4))
@@ -1495,7 +1501,7 @@ export class MermaidKingdom {
 
     P.position.set(this.pos.x, this.pos.y - P_Y_OFF, this.pos.z)
     P.rotation.y = this.yaw
-    this.mermaid.update(dt, t, { moving, speed: this.vel.length() })
+    this.mermaid.update(dt, t, { moving, speed: this.vel.length(), turn: this.turn || 0 })
 
     // 房间门口判定
     const cw = this.cageWorld || { x: KINGDOM.cage.x, z: KINGDOM.cage.z }
@@ -1726,6 +1732,7 @@ export class MermaidKingdom {
     this.pos.set(KINGDOM.island.x, ISLAND_TOP, KINGDOM.island.z)
     this.vel.set(0, 0, 0)
     this.yaw = Math.PI
+    this.turn = 0
     this.camYaw = 0          // 0 = 朝向 -Z（面向城市）
     this.camPitch = 0.22
     this.camDist = 7.2
