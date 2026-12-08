@@ -622,5 +622,7 @@ export function createBoat() {
     group, player,
     setShipModel, update, setArmSwing, startCatchAction, setCinematic,
     setRun, isHeroReady: () => heroReady,
+    // 人鱼王国要克隆主角本体（同一张脸 / 同一身衣服），这里把载入结果交出去
+    getHero: () => hero,
   }
 }
