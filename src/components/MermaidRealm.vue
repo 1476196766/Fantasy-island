@@ -123,7 +123,7 @@ const pearls = [8, 22, 38, 50, 62, 78, 92]
           <span class="fh-num">{{ fmt(fragments) }}<i>/{{ fmt(target) }}</i></span>
         </div>
         <div class="fh-bar"><div class="fh-fill" :style="{ width: pct + '%' }"></div></div>
-        <div v-if="hasKey" class="fh-key">🗝 钥匙已合成 · 前往囚笼</div>
+        <div v-if="hasKey" class="fh-key">🗝 钥匙已合成 · 前往宫殿中央的房间</div>
       </div>
     </transition>
 
@@ -143,7 +143,7 @@ const pearls = [8, 22, 38, 50, 62, 78, 92]
         <div class="done-card">
           <div class="done-crest">🧜‍♀️</div>
           <h2>公主获救</h2>
-          <p>你打开了海底的牢笼，人鱼王国重归安宁。<br />深海的珠宝，从此都记得你的名字。</p>
+          <p>你打开了那间屋子的门，人鱼王国重归安宁。<br />深海的珠宝，从此都记得你的名字。</p>
           <button class="done-btn" @click="emit('leave')">返回海面</button>
         </div>
       </div>
@@ -388,12 +388,24 @@ const pearls = [8, 22, 38, 50, 62, 78, 92]
   overflow: hidden;
 }
 .fh-fill {
+  position: relative;
   height: 100%;
   border-radius: 999px;
   background: linear-gradient(90deg, #4ec8ec, #8ff2e8 60%, #ffd27a);
   box-shadow: 0 0 10px rgba(110, 226, 255, 0.8);
   transition: width .3s ease;
+  overflow: hidden;
 }
+/* 一道高光顺着进度条扫过去：碎片涨得快的时候能一眼看出变化 */
+.fh-fill::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.85), transparent);
+  transform: translateX(-100%);
+  animation: barSweep 2.2s linear infinite;
+}
+@keyframes barSweep { to { transform: translateX(100%); } }
 .fh-key {
   margin-top: 8px;
   font-size: 12px;
