@@ -535,6 +535,9 @@ export class MermaidKingdom {
         const w = 15 - tier * 2
         put(city, new THREE.BoxGeometry(w, 0.55, 1.9), this.mats.pearlWarm,
           0, bedHeight(0, z) + 0.2, z)
+        // 台阶前沿一道金边：从上往下看，这一路金线把三层台地串起来
+        put(city, new THREE.BoxGeometry(w, 0.09, 0.22), this.mats.gold,
+          0, bedHeight(0, z) + 0.46, z - 0.86)
       }
     }
 
@@ -1581,7 +1584,6 @@ export class MermaidKingdom {
         const r = this.plazaRings[i]
         const k = 1 + Math.sin(t * 0.6 + i * 1.7) * 0.012
         r.scale.set(k, k, 1)
-        r.material = r.material // 保持引用
         if (r.material.emissiveIntensity !== undefined) {
           r.material.emissiveIntensity = 2.2 + Math.sin(t * 0.9 + i) * 0.7
         }
