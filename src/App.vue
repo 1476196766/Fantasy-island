@@ -11,6 +11,7 @@ import { FishingGame } from './game/engine.js'
 import { TOOL_LEVELS, MYSTIC } from './game/config.js'
 import CapsulePuzzle from './components/CapsulePuzzle.vue'
 import StartScene from './components/StartScene.vue'
+import MermaidRealm from './components/MermaidRealm.vue'
 
 const canvasRef = ref(null)
 const phase = ref('menu') // menu=开始界面 playing=游戏中 paused=暂停
@@ -43,6 +44,51 @@ const mysticLocked = ref(false)      // 未解锁时的提示
 let mysticLockedTimer = 0
 const enteringMystic = ref(false)    // 驶入漩涡的转场
 const mermaidRealm = ref(false)      // 人鱼王国画面
+
+// ---------- 人鱼王国 ----------
+const realmDialogue = ref({ active: false, lines: [], index: 0, kind: '' })
+const realmCard = ref(false)
+const realmHint = ref('')
+const realmPickup = ref(null)
+const realmPhase = ref('')
+const jewelFragments = ref(0)
+const jewelTarget = ref(20000)
+const jewelKey = ref(false)
+const realmMissionDone = ref(false)
+let realmPickSeq = 0
+let realmPickTimer = 0
+
+function onKingdomDialogue(d) {
+  realmDialogue.value = { ...d }
+}
+function onSkillCard(v) {
+  realmCard.value = !!v
+}
+function onKingdomHint(s) {
+  realmHint.value = s || ''
+}
+function onJewelPickup(p) {
+  jewelPickup.value = { ...p, stamp: ++realmPickSeq }
+  clearTimeout(realmPickTimer)
+  realmPickTimer = setTimeout(() => (realmPickup.value = null), 1600)
+}
+function onJewelFragments(n, t) {
+  jewelFragments.value = n
+  jewelTarget.value = t || 20000
+}
+function onKeyReady() {
+  jewelKey.value = true
+  showToast('钥匙已合成：前往宫殿前的囚笼', 'success')
+}
+function onRescueStart() {
+  showToast('钥匙插入锁孔，牢门正在打开……', 'success')
+}
+function onRescueDone() {
+  realmMissionDone.value = true
+}
+function onRealmPhase(p) {
+  realmPhase.value = p
+}
 
 const capsuleProgress = computed(() => `${Math.min(state.fragments, FRAG_TOTAL)}/${FRAG_TOTAL}`)
 
@@ -439,6 +485,14 @@ function onMermaidRealm() {
 
 function leaveMermaid() {
   mermaidRealm.value = false
+  realmDialogue.value = { active: false, lines: [], index: 0, kind: '' }
+  realmCard.value = false
+  realmHint.value = ''
+  realmPickup.value = null
+  realmMissionDone.value = false
+  jewelKey.value = false
+  jewelFragments.value = 0
+  realmPhase.value = ''
   game?.returnFromMermaid()
 }
 
@@ -502,6 +556,16 @@ onMounted(() => {
       onMysticPrompt,
       onMysticEnterStart: onEnteringMystic,
       onMermaidRealm,
+      // 人鱼王国
+      onKingdomDialogue,
+      onSkillCard,
+      onKingdomHint,
+      onJewelPickup,
+      onJewelFragments,
+      onKeyReady,
+      onRescueStart,
+      onRescueDone,
+      onRealmPhase,
       shake: shakeScreen,
     })
     // 开始界面：世界渲染为背景（海面/鱼群动画），船锁定等待进入
@@ -539,8 +603,8 @@ onBeforeUnmount(() => game?.dispose())
       </div>
     </transition>
 
-    <!-- ==================== HUD ==================== -->
-    <div class="hud">
+    <!-- ==================== HUD（人鱼王国里整层隐藏，两套玩法互不干扰） ==================== -->
+    <div v-if="!mermaidRealm" class="hud">
       <div class="hud-left">
         <button
           class="shop-btn"
@@ -568,7 +632,7 @@ onBeforeUnmount(() => game?.dispose())
     </div>
 
     <!-- ==================== 左侧「工具」按钮 + 渔具切换 ==================== -->
-    <div v-if="phase === 'playing'" class="tool-dock">
+    <div v-if="phase === 'playing' && !mermaidRealm" class="tool-dock">
       <div class="dock-col">
         <button
           class="tool-btn"
@@ -720,24 +784,22 @@ onBeforeUnmount(() => game?.dispose())
     </transition>
 
     <!-- ==================== 人鱼王国 ==================== -->
-    <transition name="fade">
-      <div v-if="mermaidRealm" class="overlay mermaid-realm">
-        <div class="mr-bubbles" aria-hidden="true">
-          <span v-for="n in 16" :key="n" class="mr-bubble" :style="mrBubbleStyle(n - 1)"></span>
-        </div>
-        <div class="mr-rays"></div>
-        <div class="mr-inner">
-          <div class="mr-crest">🧜‍♀️</div>
-          <h1 class="mr-title">人鱼王国</h1>
-          <div class="mr-sub">神秘海域 · 深蓝之下</div>
-          <p class="mr-note">你穿过了那道漩涡，海面上再也找不到你的船。<br />这里的一切，才刚刚开始……</p>
-          <button class="btn-primary" @click="leaveMermaid">返回海面</button>
-        </div>
-      </div>
-    </transition>
+    <MermaidRealm
+      v-if="mermaidRealm"
+      :dialogue="realmDialogue"
+      :card="realmCard"
+      :hint="realmHint"
+      :fragments="jewelFragments"
+      :target="jewelTarget"
+      :has-key="jewelKey"
+      :pickup="realmPickup"
+      :mission-done="realmMissionDone"
+      :phase="realmPhase"
+      @leave="leaveMermaid"
+    />
 
     <!-- ==================== 昼夜指示器 ==================== -->
-    <div v-if="phase === 'playing'" class="day-hud" :class="dayInfo.stage">
+    <div v-if="phase === 'playing' && !mermaidRealm" class="day-hud" :class="dayInfo.stage">
       <div class="day-icon">
         <span v-if="dayInfo.stage === 'night'">🌙</span>
         <span v-else-if="dayInfo.stage === 'dusk'">🌇</span>
