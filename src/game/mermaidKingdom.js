@@ -1250,7 +1250,10 @@ export class MermaidKingdom {
     for (let i = 0; i < N; i++) {
       const a = rand(0, Math.PI * 2)
       const r = rand(10, 60)
-      this.fishData.push({ a, r, y: rand(-34, -12), sp: rand(0.15, 0.4), ph: rand(0, 6) })
+      // 鱼贴着海床游：高度跟着地形走，台地附近鱼群自然抬高
+      const fx = Math.cos(a) * r
+      const fz = Math.sin(a) * r
+      this.fishData.push({ a, r, y: bedHeight(fx, fz) + rand(4, 20), sp: rand(0.15, 0.4), ph: rand(0, 6) })
       dummy.position.set(Math.cos(a) * r, -30, Math.sin(a) * r)
       dummy.updateMatrix()
       mesh.setMatrixAt(i, dummy.matrix)
