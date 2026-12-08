@@ -875,6 +875,20 @@ export class MermaidKingdom {
     put(g, new THREE.ConeGeometry(0.42, 1.5, 10), this.mats.gold, 0, roofY + 3.5, 0)
     put(g, new THREE.SphereGeometry(0.34, 14, 10), this.mats.window, 0, roofY + 4.4, 0)
 
+    /* 门内的一挂珠帘：门一开就垂在门口，是人鱼国特有的门饰 */
+    const curtain = new THREE.Group()
+    for (let i = 0; i < 13; i++) {
+      const x = -doorW + 0.22 + i * 0.236
+      for (let j = 0; j < 7; j++) {
+        const bead = new THREE.Mesh(new THREE.SphereGeometry(0.085, 8, 6), this.mats.pearl)
+        bead.position.set(x, y0 + doorH - 0.35 - j * 0.30, R - 0.12)
+        bead.scale.y = 0.85
+        curtain.add(bead)
+      }
+    }
+    g.add(curtain)
+    this.curtain = curtain
+
     /* 室内：暖光 + 一圈珠宝堆（她被困在这里，但仍是公主的待遇） */
     const lamp = new THREE.PointLight(0xffd9a0, 8, 16, 2)
     lamp.position.set(0, y0 + WALL_H * 0.8, 0)
@@ -1650,6 +1664,11 @@ export class MermaidKingdom {
       // 两扇金门向外旋开
       if (this.roomDoors) {
         for (const d of this.roomDoors) d.hinge.rotation.y = d.sx * k * 1.45
+      }
+      // 珠帘跟着往两边收，像被门带起来的风掀开
+      if (this.curtain) {
+        this.curtain.scale.x = 1 - k * 0.55
+        this.curtain.position.y = k * 0.5
       }
       // 公主从屋里游出来，绕玩家一小圈
       if (this.princess) {
