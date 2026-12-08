@@ -493,6 +493,8 @@ export class MermaidKingdom {
     ringB.rotation.x = -Math.PI / 2
     ringB.position.set(c.x, baseY + 2.75, c.z)
     city.add(ringB)
+    this.plazaRings.push(ringB)
+    this.plazaCenter = new THREE.Vector3(c.x, baseY, c.z)
 
     // 广场中心的光柱底座（也是回城的地标）
     const obelisk = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 1.6, 18, 6), this.mats.pearl)
@@ -1572,6 +1574,19 @@ export class MermaidKingdom {
     this.seabed.material.uniforms.uFogColor.value.copy(this.scene.fog.color)
     if (this.bubblesMat) this.bubblesMat.uniforms.uTime.value = t
     this.sky.position.copy(this.camera.position)
+
+    // 广场的两道光环：缓慢呼吸，像城在“活着”
+    if (this.plazaRings) {
+      for (let i = 0; i < this.plazaRings.length; i++) {
+        const r = this.plazaRings[i]
+        const k = 1 + Math.sin(t * 0.6 + i * 1.7) * 0.012
+        r.scale.set(k, k, 1)
+        r.material = r.material // 保持引用
+        if (r.material.emissiveIntensity !== undefined) {
+          r.material.emissiveIntensity = 2.2 + Math.sin(t * 0.9 + i) * 0.7
+        }
+      }
+    }
 
     // 鱼群绕城巡游
     if (this.fishMesh) {
