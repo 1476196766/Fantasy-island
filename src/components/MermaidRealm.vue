@@ -259,6 +259,13 @@ const pearls = [8, 22, 38, 50, 62, 78, 92]
   top: 50%;
   transform: translate(-50%, -54%);
   pointer-events: none;
+  animation: cardIn 0.75s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+/* 卡片从水面浮上来：先缩放极小、再弹回，像被光托起来 */
+@keyframes cardIn {
+  0% { opacity: 0; transform: translate(-50%, -40%) scale(0.72); filter: brightness(2.2); }
+  60% { opacity: 1; transform: translate(-50%, -56%) scale(1.04); filter: brightness(1.15); }
+  100% { opacity: 1; transform: translate(-50%, -54%) scale(1); filter: brightness(1); }
 }
 .card-glow {
   position: absolute;
