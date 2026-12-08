@@ -68,7 +68,7 @@ function onKingdomHint(s) {
   realmHint.value = s || ''
 }
 function onJewelPickup(p) {
-  jewelPickup.value = { ...p, stamp: ++realmPickSeq }
+  realmPickup.value = { ...p, stamp: ++realmPickSeq }   // 变量名原本写成了 jewelPickup，拾取时必然抛错
   clearTimeout(realmPickTimer)
   realmPickTimer = setTimeout(() => (realmPickup.value = null), 1600)
 }
