@@ -1688,6 +1688,8 @@ export class FishingGame {
     if (this.enteringMystic) return
     this.enteringMystic = true
     this.enterT = 0
+    // 记下「进隧道之前」的船位与朝向：从王国回来时原样还原到这里
+    this._realmReturnPose = { x: this.boatPos.x, z: this.boatPos.z, yaw: this.boatYaw, capsule: true }
     this.boatSpeed = 0
     this.setControlLock(true)
     this.catchRingGroup.visible = false
@@ -1884,12 +1886,55 @@ export class FishingGame {
     this.boat.group.visible = true
     this.boat.group.scale.setScalar(1)
     this.boat.group.rotation.set(0, 0, 0)
-    this.boatPos.set(MYSTIC.x + MYSTIC.r + 34, 0, MYSTIC.z + 26)
-    this.boat.group.position.set(this.boatPos.x, OCEAN.seaLevel, this.boatPos.z)
-    this.boatYaw = Math.atan2(MYSTIC.x - this.boatPos.x, MYSTIC.z - this.boatPos.z)
-    this.boatSpeed = 0
-    this.camYaw = this.boatYaw
+    // 船放回海面：胶囊进来的回到进隧道前的位置，其余落到迷雾正面（朝着家）
+    this.placeBoatOnRealmReturn()
     this.setControlLock(false)
+  }
+
+  /**
+   * 「从人鱼王国回来」时船停在哪：
+   *  1. 走时光胶囊隧道进去的 —— 原样回到进隧道之前那一刻的船位与朝向；
+   *  2. 快捷键进去的 —— 原来位置正常就回原位；若被迷雾圈挡在「家的反侧」，
+   *     就挪到迷雾正面（靠家这一侧、圈外一点），抬头正对着家，不用绕圈子；
+   *  3. 没有记录 —— 同样落到迷雾正面。
+   */
+  realmReturnPose() {
+    const home = this.ocean.home?.center
+    const hx = home ? home.x : -118
+    const hz = home ? home.z : -34
+    const dx = hx - MYSTIC.x
+    const dz = hz - MYSTIC.z
+    const len = Math.hypot(dx, dz) || 1
+    const ux = dx / len
+    const uz = dz / len
+    // 迷雾正面：从迷雾中心朝家的方向退到圈外，船头正对着家
+    // 注意朝向约定：相机在 look + (sin(yaw), cos(yaw)) 一侧，所以「看向 u」= atan2(-ux, -uz)
+    const front = {
+      x: MYSTIC.x + ux * (MYSTIC.r + 14),
+      z: MYSTIC.z + uz * (MYSTIC.r + 14),
+      yaw: Math.atan2(-ux, -uz),
+      snapped: true,
+    }
+    const saved = this._realmReturnPose
+    if (saved && saved.capsule) return { x: saved.x, z: saved.z, yaw: saved.yaw, snapped: false }
+    if (!saved) return front
+    // 家在反方向（投影为负）= 站在迷雾背后；贴着迷雾圈也算被挡
+    const rel = (saved.x - MYSTIC.x) * ux + (saved.z - MYSTIC.z) * uz
+    const dist = Math.hypot(saved.x - MYSTIC.x, saved.z - MYSTIC.z)
+    if (rel < 0 || dist < MYSTIC.r + 8) return front
+    return { x: saved.x, z: saved.z, yaw: saved.yaw, snapped: false }
+  }
+
+  placeBoatOnRealmReturn() {
+    const pose = this.realmReturnPose()
+    this.boatPos.set(pose.x, 0, pose.z)
+    this.boat.group.position.set(pose.x, OCEAN.seaLevel, pose.z)
+    this.boat.group.rotation.set(0, pose.yaw, 0)
+    this.boatYaw = pose.yaw
+    this.boatSpeed = 0
+    this.camYaw = pose.yaw
+    // 被挪到迷雾正面时，顺手把视角压平一点，让远处的家露在海平线上（不然俯视角度只看得见脚下水面）
+    if (pose.snapped) this.camPitch = 0.5
   }
 
   updateShopProximity() {
@@ -3127,3 +3172,4 @@ export class FishingGame {
     console.log('[shaders] 物体着色器已覆盖', total.materials, '个材质:', total.kinds)
   }
 }
+
