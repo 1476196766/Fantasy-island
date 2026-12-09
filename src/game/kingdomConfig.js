@@ -13,7 +13,7 @@ export const KINGDOM = {
   seaLevel: 0,
   seabedY: -40,            // 海底基准高度
   island: { x: 0, z: 150, r: 18, top: 2.0 },   // 出生的小海岸岛（r=半径, top=岛顶高度）
-  city: { x: 0, z: -10, r: 120 },    // 城中心（广场）
+  city: { x: 0, z: -10, r: 190 },    // 城中心（广场）：把城摊开，房子才排得开
   palace: { x: 0, z: -74 },          // 公主宫殿（最豪华的那座）
   cage: { x: 0, y: -30.5, z: -74 },  // 囚禁公主的笼子（宫殿前的祭坛上）
   diveLine: 10,            // 入水多少秒后触发第二段剧情
@@ -47,7 +47,7 @@ export const JEWELS = [
 ]
 
 /** 海底一共铺多少件珠宝（按 weight 分配，凑不满的补贝壳币） */
-export const JEWEL_COUNT = 720
+export const JEWEL_COUNT = 900
 
 // ---------- 对白 ----------
 // 第一段：刚踏上人鱼王国的海岸
