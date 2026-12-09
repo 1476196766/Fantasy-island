@@ -206,8 +206,8 @@ export class MermaidKingdom {
   // ============================================================
   build() {
     const s = this.scene
-    s.fog = new THREE.FogExp2(0x0b3550, 0.0110)
-    s.background = new THREE.Color(0x0b3550)
+    s.fog = new THREE.FogExp2(0x0a2e5c, 0.0105)
+    s.background = new THREE.Color(0x0a2e5c)
 
     this.buildEnv()
     this.buildLights()
@@ -238,10 +238,10 @@ export class MermaidKingdom {
     const W = 32, H = 32
     const data = new Uint8Array(W * H * 4)
     const stops = [
-      [0.00, [112, 158, 172]],
-      [0.40, [78, 128, 150]],
-      [0.56, [30, 70, 96]],
-      [1.00, [7, 22, 36]],
+      [0.00, [104, 168, 202]],
+      [0.40, [56, 118, 168]],
+      [0.56, [22, 62, 112]],
+      [1.00, [6, 18, 38]],
     ]
     for (let y = 0; y < H; y++) {
       const t = y / (H - 1)
@@ -266,8 +266,8 @@ export class MermaidKingdom {
 
   buildLights() {
     const s = this.scene
-    // 水面透过来的天光：上面偏青，下面深蓝
-    const hemi = new THREE.HemisphereLight(0xa8e8f6, 0x14323f, 1.15)
+    // 水面透过来的天光：上面偏蓝，下面深蓝
+    const hemi = new THREE.HemisphereLight(0x9fd8ff, 0x0f2a45, 1.15)
     s.add(hemi)
     // 主光：从水面斜射下来，给建筑和珠宝明确的明暗
     const sun = new THREE.DirectionalLight(0xdcf6ff, 2.0)
@@ -323,7 +323,7 @@ export class MermaidKingdom {
       depthWrite: false,
       uniforms: {
         uTime: { value: 0 },
-        uFog: { value: new THREE.Color(0x0b3550) },
+        uFog: { value: new THREE.Color(0x0a2e5c) },
         uFogDensity: { value: 0.011 },
       },
       vertexShader: /* glsl */ `
@@ -356,18 +356,29 @@ export class MermaidKingdom {
           float n = noise(p * 1.7 + vec2(uTime * 0.05, uTime * 0.03));
           n += noise(p * 4.3 - vec2(uTime * 0.08, 0.0)) * 0.5;
           n /= 1.5;
-          vec3 deep = vec3(0.055, 0.32, 0.45);
-          vec3 bright = vec3(0.55, 0.92, 0.95);
-          vec3 col = mix(deep, bright, smoothstep(0.35, 0.95, n) * 0.75);
+
+          /* 更冷、更饱和的蓝。深海是蓝的，不是绿的：
+             三层色阶分别对应"深处 / 浪纹 / 浪尖"，比原来两色更容易出层次 */
+          vec3 deep   = vec3(0.014, 0.135, 0.372);
+          vec3 mid    = vec3(0.048, 0.340, 0.630);
+          vec3 bright = vec3(0.310, 0.770, 0.980);
+          vec3 col = mix(deep, mid, smoothstep(0.18, 0.60, n));
+          col = mix(col, bright, smoothstep(0.60, 0.97, n) * 0.88);
+
+          /* 太阳碎光：两层高频噪声相乘再取尖锐阈值，得到一闪一闪的亮点 */
+          float glint = noise(vW.xz * 1.9 + vec2(uTime * 0.22, uTime * 0.15));
+          glint *= noise(vW.xz * 3.6 - vec2(uTime * 0.18, 0.0));
+          col += vec3(1.0, 0.98, 0.90) * pow(smoothstep(0.33, 0.62, glint), 2.0) * 0.55;
+
           // 从水下看：更强的高光，像一扇发亮的天窗
           float fromBelow = step(cameraPosition.y, vW.y + 0.001);
           // 从水下抬头看：海面像一扇晃动的天窗，用噪声做出流动的光纹
           float web = noise(p * 6.0 + vec2(uTime * 0.12, uTime * 0.09));
           web *= noise(p * 12.0 - vec2(uTime * 0.15, 0.0));
-          float streak = smoothstep(0.12, 0.34, web);
-          vec3 below = mix(bright * 0.55, bright * 1.45, streak);
-          col = mix(col * 0.50, below, fromBelow * 0.85);
-          float a = mix(0.97, 0.52, fromBelow);
+          float streak = smoothstep(0.10, 0.32, web);
+          vec3 below = mix(bright * 0.62, vec3(0.86, 0.97, 1.0) * 1.38, streak);
+          col = mix(col * 0.52, below, fromBelow * 0.88);
+          float a = mix(0.96, 0.50, fromBelow);
           // 远处的水面按距离融进雾色：否则水面的边缘会在天边拉出一条硬线
           float dist = length(vW - cameraPosition);
           float f = 1.0 - exp(-uFogDensity * uFogDensity * dist * dist);
@@ -451,7 +462,8 @@ export class MermaidKingdom {
   }
 
   buildSeabed() {
-    const geo = new THREE.PlaneGeometry(560, 560, 150, 150)
+    // 城的直径翻了一倍，海床也要跟着摊开，否则走到郊外就望见"世界的边"
+    const geo = new THREE.PlaneGeometry(720, 720, 176, 176)
     geo.rotateX(-Math.PI / 2)
     const p = geo.attributes.position
     for (let i = 0; i < p.count; i++) {
@@ -621,11 +633,13 @@ export class MermaidKingdom {
     const p = KINGDOM.palace
     const rings = [
       // 内圈：贴着宫墙的贵族宅邸（建在第二级台地上）
-      { n: 12, r0: 32, r1: 42, s0: 0.30, s1: 0.38, ph: 0.2 },
+      { n: 14, r0: 32, r1: 43, s0: 0.30, s1: 0.38, ph: 0.2 },
       // 中圈：主街两侧的联排宫殿
-      { n: 17, r0: 49, r1: 66, s0: 0.40, s1: 0.52, ph: 1.1 },
+      { n: 20, r0: 49, r1: 68, s0: 0.40, s1: 0.52, ph: 1.1 },
       // 外圈：外围的大宅与塔楼（地势最低）
-      { n: 20, r0: 78, r1: 104, s0: 0.52, s1: 0.66, ph: 2.3 },
+      { n: 26, r0: 78, r1: 108, s0: 0.52, s1: 0.66, ph: 2.3 },
+      // 郊圈：城郊的宅子，把「小镇」一直摊到看不见边
+      { n: 32, r0: 120, r1: 152, s0: 0.60, s1: 0.76, ph: 3.7 },
     ]
     for (const ring of rings) {
       for (let i = 0; i < ring.n; i++) {
@@ -727,36 +741,42 @@ export class MermaidKingdom {
     const roadMat = patchKingdomMaterial(
       new THREE.MeshStandardMaterial({ color: 0xd8c8a8, roughness: 0.72, metalness: 0.08 }), 'stone')
 
-    // 三圈环路
-    for (const r of [36, 60, 88]) {
+    // 四圈环路：一圈比一圈大，最外一条把城郊的宅子也串起来
+    const RINGS = [36, 60, 88, 132]
+    for (const r of RINGS) {
       this.buildRoad((t, out) => {
         const a = t * Math.PI * 2
         out.set(p.x + Math.cos(a) * r, 0, p.z + Math.sin(a) * r * 0.92)
-      }, 3.0, roadMat, 180)
+      }, 3.0, roadMat, r > 100 ? 200 : 180)
     }
     // 四条放射大道：让房子成排，而不是一圈孤零零的点
     for (let k = 0; k < 4; k++) {
       const a = Math.PI / 4 + k * Math.PI / 2
       this.buildRoad((t, out) => {
-        const r = 26 + t * 84
+        const r = 26 + t * 128
         out.set(p.x + Math.cos(a) * r, 0, p.z + Math.sin(a) * r * 0.92)
-      }, 2.6, roadMat, 60)
+      }, 2.6, roadMat, 80)
     }
 
-    // 沿环路摆灯：一盏一盏往宫门方向递进，远处也能看出城的进深
-    for (const r of [36, 60, 88]) {
-      const n = Math.round(r * 0.5)
+    /* 灯柱：全部塞进一个组再合并。
+       原来是每盏灯两个 mesh 直接挂到场景上，三圈就是三百多个独立
+       draw call；城一大，这部分开销会成倍往上爬。 */
+    const lamps = new THREE.Group()
+    for (const r of RINGS) {
+      const n = Math.round(r * 0.42)
       for (let i = 0; i < n; i++) {
         const a = (i / n) * Math.PI * 2
         for (const off of [-4.2, 4.2]) {
           const x = p.x + Math.cos(a) * (r + off)
           const z = p.z + Math.sin(a) * (r + off) * 0.92
           const y = bedHeight(x, z)
-          put(this.scene, new THREE.CylinderGeometry(0.14, 0.20, 3.4, 8), this.mats.goldSoft, x, y + 1.7, z)
-          put(this.scene, new THREE.SphereGeometry(0.40, 12, 10), this.mats.windowWarm, x, y + 3.6, z)
+          put(lamps, new THREE.CylinderGeometry(0.14, 0.20, 3.4, 8), this.mats.goldSoft, x, y + 1.7, z)
+          put(lamps, new THREE.SphereGeometry(0.40, 12, 10), this.mats.windowWarm, x, y + 3.6, z)
         }
       }
     }
+    mergeStaticGroup(lamps)
+    this.scene.add(lamps)
   }
 
   /**
@@ -1470,11 +1490,11 @@ export class MermaidKingdom {
           x = KINGDOM.palace.x + rand(-34, 34)
           z = KINGDOM.palace.z + rand(-6, 34)
         } else if (i % 10 < 6) {
-          x = KINGDOM.city.x + rand(-62, 62)
-          z = KINGDOM.city.z + rand(-62, 62)
+          x = KINGDOM.city.x + rand(-90, 90)
+          z = KINGDOM.city.z + rand(-90, 90)
         } else {
           const a = rand(0, Math.PI * 2)
-          const r = rand(70, 210)
+          const r = rand(72, 285)
           x = KINGDOM.city.x + Math.cos(a) * r
           z = KINGDOM.city.z + Math.sin(a) * r * 0.9
         }
@@ -1510,40 +1530,57 @@ export class MermaidKingdom {
     const shellMat = patchKingdomMaterial(new THREE.MeshStandardMaterial({
       color: 0xf6dfe6, roughness: 0.40, metalness: 0.20, side: THREE.DoubleSide,
     }), 'pearl')
-    /* 早先 220 丛珊瑚是按面积均匀撒在 24~230 米上的，
-       结果九成都落在城外，城里反倒空着。现在分成城内 / 城外两批：
-       城内密一些，把房子之间的空地填满；城外稀疏，做远景。 */
+    /* 城摊大之后，装饰不能再按老半径撒：城里空、城外挤。
+       现在按「城内 / 中环 / 郊外」三层给量，越靠外越稀。 */
     const spots = []
-    for (let i = 0; i < 170; i++) spots.push(rand(26, 112))
-    for (let i = 0; i < 130; i++) spots.push(rand(112, 235))
+    for (let i = 0; i < 250; i++) spots.push(rand(26, 120))   // 城内：房子之间填满
+    for (let i = 0; i < 180; i++) spots.push(rand(120, 172))  // 中环
+    for (let i = 0; i < 130; i++) spots.push(rand(172, 250))  // 郊外远景
+
+    const starMat = patchKingdomMaterial(new THREE.MeshStandardMaterial({
+      color: 0xffa06b, roughness: 0.72, metalness: 0.06,
+    }), 'coral')
+    const anemoneMat = patchKingdomMaterial(new THREE.MeshStandardMaterial({
+      color: 0xff7fb5, roughness: 0.55, metalness: 0.04,
+      emissive: 0x3a0b1e, emissiveIntensity: 0.45,
+    }), 'coral')
+
     for (let i = 0; i < spots.length; i++) {
       const a = rand(0, Math.PI * 2)
       const r = spots[i]
       const x = KINGDOM.city.x + Math.cos(a) * r
       const z = KINGDOM.city.z + Math.sin(a) * r * 0.92
       const y = bedHeight(x, z)
-      const kind = i % 3
+      const kind = i % 5
+
       if (kind === 0) {
         // 珊瑚枝：几根锥体簇在一起
         const grp = new THREE.Group()
-        for (let k = 0; k < 4; k++) {
-          const h = rand(1.2, 4.2)
-          const c = new THREE.Mesh(new THREE.ConeGeometry(rand(0.16, 0.34), h, 5), coralMats[i % 3])
-          c.position.set(rand(-0.6, 0.6), h / 2, rand(-0.6, 0.6))
-          c.rotation.set(rand(-0.3, 0.3), rand(0, 3), rand(-0.3, 0.3))
+        const branches = randInt(4, 7)
+        for (let k = 0; k < branches; k++) {
+          const h = rand(1.2, 4.8)
+          const c = new THREE.Mesh(new THREE.ConeGeometry(rand(0.16, 0.36), h, 5), coralMats[i % 3])
+          c.position.set(rand(-0.7, 0.7), h / 2, rand(-0.7, 0.7))
+          c.rotation.set(rand(-0.35, 0.35), rand(0, 3), rand(-0.35, 0.35))
           grp.add(c)
         }
         grp.position.set(x, y, z)
         g.add(grp)
       } else if (kind === 1) {
-        // 海草：细长锥体，随水摆（静态摆一个角度）
-        const h = rand(2.4, 7)
-        const c = new THREE.Mesh(new THREE.ConeGeometry(rand(0.12, 0.26), h, 4), i % 2 ? kelpA : kelpB)
-        c.position.set(x, y + h / 2, z)
-        c.rotation.z = rand(-0.22, 0.22)
-        c.rotation.x = rand(-0.22, 0.22)
-        g.add(c)
-      } else {
+        // 海草：一丛 3~6 根，高矮错开，才有「随水摆」的层次
+        const cnt = randInt(3, 6)
+        for (let k = 0; k < cnt; k++) {
+          const h = rand(2.4, 8.5)
+          const c = new THREE.Mesh(
+            new THREE.ConeGeometry(rand(0.10, 0.24), h, 4),
+            k % 2 ? kelpA : kelpB
+          )
+          c.position.set(x + rand(-0.9, 0.9), y + h / 2, z + rand(-0.9, 0.9))
+          c.rotation.z = rand(-0.32, 0.32)
+          c.rotation.x = rand(-0.32, 0.32)
+          g.add(c)
+        }
+      } else if (kind === 2) {
         // 扇贝：半圆薄片
         const s = new THREE.Mesh(
           new THREE.SphereGeometry(rand(0.6, 1.5), 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.45),
@@ -1553,6 +1590,42 @@ export class MermaidKingdom {
         s.rotation.set(rand(-0.2, 0.2), rand(0, 3), rand(-0.2, 0.2))
         s.scale.y = 0.45
         g.add(s)
+      } else if (kind === 3) {
+        // 海葵：短茎 + 顶端一圈触手，最容易让人认出「这是海底」
+        const h = rand(0.8, 2.0)
+        const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.42, h, 8), anemoneMat)
+        stem.position.set(x, y + h / 2, z)
+        g.add(stem)
+        const knobR = rand(0.34, 0.56)
+        const knob = new THREE.Mesh(new THREE.SphereGeometry(knobR * 0.62, 10, 8), anemoneMat)
+        knob.position.set(x, y + h, z)
+        g.add(knob)
+        const nT = randInt(7, 11)
+        for (let k = 0; k < nT; k++) {
+          const aa = (k / nT) * Math.PI * 2
+          const t = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.045, 0.085, knobR * 2.4, 5),
+            anemoneMat
+          )
+          t.position.set(
+            x + Math.cos(aa) * knobR * 0.82,
+            y + h + knobR * 0.75,
+            z + Math.sin(aa) * knobR * 0.82
+          )
+          t.rotation.set(Math.sin(aa) * 0.45, 0, -Math.cos(aa) * 0.45)
+          g.add(t)
+        }
+      } else {
+        // 海星：五条扁平的角从中心放射出去
+        const s = rand(0.5, 1.2)
+        for (let k = 0; k < 5; k++) {
+          const aa = (k / 5) * Math.PI * 2 + rand(-0.08, 0.08)
+          const arm = new THREE.Mesh(new THREE.BoxGeometry(s * 0.32, 0.12, s * 1.1), starMat)
+          arm.position.set(x + Math.cos(aa) * s * 0.55, y + 0.16, z + Math.sin(aa) * s * 0.55)
+          arm.rotation.y = -aa
+          arm.rotation.z = rand(-0.12, 0.12)
+          g.add(arm)
+        }
       }
     }
     mergeStaticGroup(g)
@@ -1664,6 +1737,7 @@ export class MermaidKingdom {
       const box = new THREE.Box3().setFromObject(human, true)
       if (Number.isFinite(box.min.y) && Number.isFinite(box.max.y)) {
         human.position.y -= box.min.y
+        // 顺手记下实际身高，镜头取景要用
         this.humanHeight = box.max.y - box.min.y
       }
       wrap.position.set(this.pos.x, GROUND_Y, this.pos.z)
@@ -1681,7 +1755,7 @@ export class MermaidKingdom {
       new THREE.MeshStandardMaterial({ color: 0x9fe8ff, emissive: 0x1a6b8a, emissiveIntensity: 0.5, roughness: 0.38 }),
       'fish'
     )
-    const N = 160
+    const N = 230
     const mesh = new THREE.InstancedMesh(geo, mat, N)
     mesh.frustumCulled = false
     this.schoolA = new THREE.Group()
@@ -1692,7 +1766,7 @@ export class MermaidKingdom {
     const dummy = new THREE.Object3D()
     for (let i = 0; i < N; i++) {
       const a = rand(0, Math.PI * 2)
-      const r = rand(10, 60)
+      const r = rand(12, 120)
       // 鱼贴着海床游：高度跟着地形走，台地附近鱼群自然抬高
       const fx = Math.cos(a) * r
       const fz = Math.sin(a) * r
@@ -1833,9 +1907,9 @@ export class MermaidKingdom {
   updateCameraFog(dt) {
     const under = clamp((2.0 - this.camera.position.y) / 2.0, 0, 1)
     this.underK = under
-    const fogCol = new THREE.Color(0x9cd8e8).lerp(new THREE.Color(0x135070), under)
+    const fogCol = new THREE.Color(0x9dd8f2).lerp(new THREE.Color(0x0c3f70), under)
     this.scene.fog.color.copy(fogCol)
-    this.scene.fog.density = 0.0032 + under * 0.0052
+    this.scene.fog.density = 0.0030 + under * 0.0046
     this.scene.background.copy(fogCol)
     this.sea.visible = true
     // 光柱 / 气泡只在水下有意义
@@ -1919,7 +1993,7 @@ export class MermaidKingdom {
     const dx = this.pos.x - KINGDOM.city.x
     const dz = this.pos.z - KINGDOM.city.z
     const r = Math.hypot(dx, dz)
-    const maxR = 230
+    const maxR = 300
     if (r > maxR) {
       this.pos.x = KINGDOM.city.x + (dx / r) * maxR
       this.pos.z = KINGDOM.city.z + (dz / r) * maxR
