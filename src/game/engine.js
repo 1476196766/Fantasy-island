@@ -638,7 +638,7 @@ export class FishingGame {
       // ---- 人鱼王国：按键全部交给水下场景（WASD 游动 / 空格拾取） ----
       if (this.mermaidRealm && this.kingdom) {
         if (k === 'escape') { e.preventDefault(); this.hooks.togglePause(); return }
-        if (k === 'tab') { e.preventDefault(); return }
+        if (k === 'tab') { e.preventDefault(); this.kingdom.onKey('tab', true); return }
         this.kingdom.onKey(k, true)
         return
       }
