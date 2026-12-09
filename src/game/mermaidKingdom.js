@@ -18,6 +18,7 @@
 import * as THREE from 'three'
 import { KINGDOM, KEY, JEWELS, JEWEL_COUNT } from './kingdomConfig.js'
 import { createMermaid, measureHero } from './mermaid.js'
+import { createDiver } from './diver.js'
 import { clone as skeletonClone } from 'three/addons/utils/SkeletonUtils.js'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { rand, randInt, clamp, smoothLerp } from './utils.js'
@@ -25,6 +26,7 @@ import { patchKingdomMaterial, patchJewelMaterial, updateKingdomShaders } from '
 
 const SEABED_Y = KINGDOM.seabedY
 const ISLAND_TOP = KINGDOM.island.top   // 岛顶高度：出生点就站在这上面
+const GROUND_Y = ISLAND_TOP + 0.02      // 站立高度：比岛顶再抬 2cm，鞋底不会和沙子打架
 const PLAYER_H = 1.35                   // 人鱼在世界里的身高（米）
 const P_Y_OFF = PLAYER_H * 0.5          // 玩家坐标记在身体中心，模型原点在脚底
 const TARGET = new THREE.Vector3(KINGDOM.cage.x, KINGDOM.cage.y, KINGDOM.cage.z)
@@ -1633,24 +1635,38 @@ export class MermaidKingdom {
   }
 
   buildPlayer() {
-    this.mermaid = createMermaid(this.heroRoot, { height: PLAYER_H })
-    this.player = this.mermaid.root
+    // 拿到潜水技能之后是「潜水员」：面罩 + 氧气瓶 + 脚蹼，不再是鱼尾
+    this.diver = createDiver(this.heroRoot, { height: PLAYER_H })
+    this.player = this.diver.root
     this.player.position.set(this.pos.x, this.pos.y - P_Y_OFF, this.pos.z)
     this.player.rotation.y = this.yaw
     this.player.visible = false      // 出生在岛上时还是人形，见 bodyHuman
     this.scene.add(this.player)
 
-    // 站在岛上时用「人形」：克隆主角，按实测身高归一，脚底贴在岛顶
+    // 站在岛上时用「人形」：克隆主角，脚底精确贴住岛顶
     if (this.heroRoot) {
       const human = skeletonClone(this.heroRoot)
       human.visible = true
+      human.position.set(0, 0, 0)
+      human.rotation.set(0, 0, 0)
       const m = measureHero(human)
       const hs = PLAYER_H / Math.max(0.001, m.height)
       human.scale.multiplyScalar(hs)
-      human.position.set(0, -m.footY * hs, 0)
+
+      /* 关键：不要用 measureHero 的 footY 直接下移。
+         那个值来自几何包围盒，遇到蒙皮网格或带父级偏移的模型会偏掉，
+         偏多少就正好埋进沙里多少（之前脚陷进去半个身高就是这么来的）。
+         这里把模型挂好后，按「真实顶点」重新量一次世界包围盒（precise），
+         再把最低点压回 y=0 —— 无论模型原点在哪，脚底都一定落在地面上。 */
       const wrap = new THREE.Group()
       wrap.add(human)
-      wrap.position.set(this.pos.x, ISLAND_TOP, this.pos.z)
+      wrap.updateMatrixWorld(true)
+      const box = new THREE.Box3().setFromObject(human, true)
+      if (Number.isFinite(box.min.y) && Number.isFinite(box.max.y)) {
+        human.position.y -= box.min.y
+        this.humanHeight = box.max.y - box.min.y
+      }
+      wrap.position.set(this.pos.x, GROUND_Y, this.pos.z)
       wrap.rotation.y = Math.PI
       this.scene.add(wrap)
       this.human = wrap
@@ -1697,6 +1713,11 @@ export class MermaidKingdom {
     else this.keys.delete(k)
 
     if (!down) return
+    // Tab：站在岛上时潜下去（拿到技能之后才有效）
+    if (k === 'tab') {
+      this.dive()
+      return
+    }
     if (k === ' ') {
       if (this.phase === 'collect' || this.phase === 'key') this.tryPickup()
       else if (this.nearCage && this.hasKey && this.phase === 'key') this.startRescue()
@@ -1719,7 +1740,7 @@ export class MermaidKingdom {
       this.cardVisible = false
       this.hooks.onSkillCard?.(false)
       this.phase = 'ready'
-      this.hooks.onHint?.('按 W A S D 潜入海中')
+      this.hooks.onHint?.('按 Tab 潜入海底')
     }
   }
 
@@ -1740,7 +1761,7 @@ export class MermaidKingdom {
       }, 320)
     } else if (this.dialogue.kind === 'quest') {
       this.phase = 'collect'
-      this.hooks.onHint?.('拾取珠宝：空格键')
+      this.hooks.onHint?.('WASD 游动 · Q 上浮 · E 下沉 · 空格拾取')
     }
   }
 
@@ -1829,16 +1850,12 @@ export class MermaidKingdom {
     // 出生在岛上：站着不动，等对白
     if (this.phase === 'intro' || this.phase === 'card' || this.phase === 'ready') {
       if (this.human) {
-        this.human.position.set(this.pos.x, ISLAND_TOP, this.pos.z)
+        this.human.position.set(this.pos.x, GROUND_Y, this.pos.z)
         this.human.rotation.y = this.yaw
         this.human.visible = true
       }
       P.visible = false
-      // 已经可以看向四周
-      if (this.phase === 'ready') {
-        const k = this.keys
-        if (k.has('w') || k.has('a') || k.has('s') || k.has('d')) this.dive()
-      }
+      // 站在岛上：等玩家按 Tab 潜下去（Tab 在 onKey 里处理）
       return
     }
 
@@ -1848,33 +1865,39 @@ export class MermaidKingdom {
       const k = this.transformT
       if (this.human) {
         this.human.visible = k < 0.4
-        this.human.position.y = ISLAND_TOP + k * 1.2
+        this.human.position.y = GROUND_Y + k * 1.2
       }
       P.visible = true
       P.scale.setScalar(0.85 + 0.15 * k)
       this.pos.y = smoothLerp(this.pos.y, -1.2, 3.0, dt)
       P.position.set(this.pos.x, this.pos.y - P_Y_OFF, this.pos.z)
-      this.mermaid.update(dt, t, { moving: false })
+      this.diver.update(dt, t, { moving: false })
       return
     }
 
-    // ---- 正常游动 ----
+    // ---- 正常游动：WASD 走水平四向，Q/E 单独一根升降轴 ----
     const k = this.keys
-    const fwd = new THREE.Vector3(-Math.sin(this.camYaw) * Math.cos(this.camPitch), Math.sin(this.camPitch), -Math.cos(this.camYaw) * Math.cos(this.camPitch))
+    // 水平方向只看镜头朝向，不含俯仰 —— 否则按 W 会跟着视角上下飘，
+    // 和 Q/E 的升降抢控制权
+    const fwd = new THREE.Vector3(-Math.sin(this.camYaw), 0, -Math.cos(this.camYaw))
     const right = new THREE.Vector3(Math.cos(this.camYaw), 0, -Math.sin(this.camYaw))
     const move = new THREE.Vector3()
     if (k.has('w')) move.add(fwd)
     if (k.has('s')) move.sub(fwd)
     if (k.has('d')) move.add(right)
     if (k.has('a')) move.sub(right)
-    // 可选：Q/E 上下
-    if (k.has('e')) move.y += 0.8
-    if (k.has('q')) move.y -= 0.8
 
-    const moving = move.lengthSq() > 0.0001
+    // Q 上浮、E 下沉。垂直分量不参与水平归一化，
+    // 不然按住 W 的同时上浮，速度会被水平方向摊薄
+    let vy = 0
+    if (k.has('q')) vy += 1
+    if (k.has('e')) vy -= 1
+
+    const moving = move.lengthSq() > 0.0001 || vy !== 0
     const speed = k.has('shift') ? 15 : 8.5
     if (moving) {
-      move.normalize()
+      if (move.lengthSq() > 0.0001) move.normalize()
+      move.y = vy * 0.88
       this.vel.lerp(move.multiplyScalar(speed), 1 - Math.exp(-4.5 * dt))
       // 朝向：平滑转到移动方向（只看水平分量，垂直不影响朝向）
       const targetYaw = Math.atan2(this.vel.x, this.vel.z)
@@ -1907,7 +1930,7 @@ export class MermaidKingdom {
 
     P.position.set(this.pos.x, this.pos.y - P_Y_OFF, this.pos.z)
     P.rotation.y = this.yaw
-    this.mermaid.update(dt, t, { moving, speed: this.vel.length(), turn: this.turn || 0 })
+    this.diver.update(dt, t, { moving, speed: this.vel.length(), turn: this.turn || 0 })
 
     // 房间门口判定
     const cw = this.cageWorld || { x: KINGDOM.cage.x, z: KINGDOM.cage.z }
