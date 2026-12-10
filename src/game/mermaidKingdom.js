@@ -1712,7 +1712,7 @@ export class MermaidKingdom {
     this.diver = createDiver(this.heroRoot, { height: PLAYER_H })
     this.player = this.diver.root
     this.player.position.set(this.pos.x, this.pos.y - P_Y_OFF, this.pos.z)
-    this.player.rotation.y = this.yaw
+    this.player.rotation.y = this.yaw + Math.PI   // 模型正面是 -Z，见 update() 里的说明
     this.player.visible = false      // 出生在岛上时还是人形，见 bodyHuman
     this.scene.add(this.player)
 
@@ -2003,7 +2003,9 @@ export class MermaidKingdom {
     if (this.pos.y > 1.4) { this.pos.y = 1.4; this.vel.y = Math.min(0, this.vel.y) }
 
     P.position.set(this.pos.x, this.pos.y - P_Y_OFF, this.pos.z)
-    P.rotation.y = this.yaw
+    // 潜水员模型的正面是局部 -Z，而 yaw 用的是「+Z 对齐速度」的约定。
+    // 不补这个 π，人就会背朝前游 —— 第三人称看过去正好像是仰躺着。
+    P.rotation.y = this.yaw + Math.PI
     this.diver.update(dt, t, { moving, speed: this.vel.length(), turn: this.turn || 0 })
 
     // 房间门口判定
