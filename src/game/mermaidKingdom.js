@@ -1741,9 +1741,76 @@ export class MermaidKingdom {
         this.humanHeight = box.max.y - box.min.y
       }
       wrap.position.set(this.pos.x, GROUND_Y, this.pos.z)
-      wrap.rotation.y = Math.PI
+      wrap.rotation.y = this.yaw
       this.scene.add(wrap)
       this.human = wrap
+      this.bindHumanAnim()
+    }
+  }
+
+  /**
+   * 王国里的人和捕鱼世界是同一个主角模型（克隆出来的），
+   * 走路动作直接借那边的跑步 clip 播在这儿，人物不再「滑步」。
+   * clip 挂在 window.__hero 上（boat 载入模型后写入）；模型还没载入时
+   * 这里拿不到，下一帧会再试一次，不影响玩法。
+   */
+  bindHumanAnim() {
+    if (this.humanAction || !this.human) return false
+    const heroAnim = (typeof window !== 'undefined') ? window.__hero : null
+    const clip = heroAnim?.clip
+    if (!clip) return false
+    const body = this.human.children[0]
+    if (!body) return false
+
+    const mixer = new THREE.AnimationMixer(body)
+    const act = mixer.clipAction(clip)
+    act.setLoop(THREE.LoopRepeat, Infinity)
+    act.clampWhenFinished = false
+    act.enabled = true
+    act.setEffectiveWeight(0)      // 站着的时候不参与，见 updateHumanAnim
+    act.play()
+    act.time = 0
+
+    this.humanMixer = mixer
+    this.humanAction = act
+    this.humanBaseY = body.position.y             // 已经对齐过脚底
+    // 跑步循环会把髋部整体抬起，按模型缩放换算成世界高度
+    this.humanRunLift = Math.max(0, heroAnim.runLift || 0) * body.scale.y
+    this.walkRate = 0
+    this.walking = false
+    this.running = false
+    return true
+  }
+
+  /**
+   * 岛上走路动画：按移动状态推进跑步 clip。
+   *
+   * 关键在于「权重」而不是「暂停」：站住时把 action 权重降到 0，
+   * 骨骼会自动回到绑定姿势（mixer 保存的原始值），比冻在循环某一帧
+   * 自然得多 —— 跑步循环的某一帧经常是腾空/半抬腿，冻住会让人悬在沙面上。
+   */
+  updateHumanAnim(dt) {
+    const act = this.humanAction
+    const mixer = this.humanMixer
+    if (!act || !mixer) return
+
+    const moving = !!this.walking
+    const target = moving ? 1 : 0
+    this.walkRate = this.walkRate || 0
+    // 起步 / 停步各有约 0.15s 的淡入淡出
+    this.walkRate += (target - this.walkRate) * Math.min(1, dt * 9)
+    if (this.walkRate < 0.002) this.walkRate = 0
+    if (this.walkRate > 0.998) this.walkRate = 1
+
+    // 步频：走路 0.95、Shift 冲刺 1.5
+    act.timeScale = this.running ? 1.5 : 0.95
+    act.setEffectiveWeight(this.walkRate)
+    mixer.update(dt)
+
+    // 压回跑步动画自带的抬升，脚才不会飘在半空；权重为 0 时完全回到原地
+    const body = this.human?.children?.[0]
+    if (body) {
+      body.position.y = this.humanBaseY - (this.humanRunLift || 0) * this.walkRate
     }
   }
 
@@ -1927,10 +1994,17 @@ export class MermaidKingdom {
     if (k.has('s')) move.sub(fwd)
     if (k.has('d')) move.add(right)
     if (k.has('a')) move.sub(right)
-    if (move.lengthSq() < 1e-4) return
+    if (move.lengthSq() < 1e-4) {
+      this.walking = false
+      this.running = false
+      return
+    }
 
     move.normalize()
-    const spd = k.has('shift') ? 6.4 : 3.4
+    const sprint = k.has('shift')
+    const spd = sprint ? 6.4 : 3.4
+    this.walking = true
+    this.running = sprint
     this.pos.x += move.x * spd * dt
     this.pos.z += move.z * spd * dt
 
@@ -1944,7 +2018,9 @@ export class MermaidKingdom {
       this.pos.x = isl.x + (dx / r) * maxR
       this.pos.z = isl.z + (dz / r) * maxR
     }
-    // 面朝移动方向（模型正面是局部 -Z）
+    // 面朝移动方向。主角模型的脸朝局部 +Z（和捕鱼世界 updateWalk 里
+    // rotation.y = atan2(mx, mz) 一致），所以这里不加 π——
+    // 加了会变成「背对前方倒着走」，正是之前那个方向反了的问题。
     this.yaw = Math.atan2(move.x, move.z)
   }
 
@@ -1954,10 +2030,17 @@ export class MermaidKingdom {
 
     // 出生在岛上：等对白；进入 ready 后可以像捕鱼世界那样走动
     if (this.phase === 'intro' || this.phase === 'card' || this.phase === 'ready') {
-      if (this.phase === 'ready') this.moveOnIsland(dt)
+      if (this.phase === 'ready') {
+        this.moveOnIsland(dt)
+      } else {
+        this.walking = false
+        this.running = false
+      }
+      if (!this.humanAction) this.bindHumanAnim()
+      this.updateHumanAnim(dt)
       if (this.human) {
         this.human.position.set(this.pos.x, GROUND_Y, this.pos.z)
-        this.human.rotation.y = this.yaw + Math.PI
+        this.human.rotation.y = this.yaw
         this.human.visible = true
       }
       P.visible = false
@@ -2256,11 +2339,18 @@ export class MermaidKingdom {
   }
 
   /** 重新进入时把一切恢复到刚踏上小岛的状态 */
-  reset() {
+  /**
+   * 回到王国的初始状态。
+   * keepProgress = true 时只把人和镜头送回出生岛，
+   * 不清钥匙碎片 / 钥匙 / 已救出状态 / 已拾取的珠宝（开发用 F9 来回切换靠这个保进度）。
+   */
+  reset(keepProgress = false) {
     this.phase = 'intro'
-    this.fragments = 0
-    this.hasKey = false
-    this.missionDone = false
+    if (!keepProgress) {
+      this.fragments = 0
+      this.hasKey = false
+      this.missionDone = false
+    }
     this.rescueT = -1
     this.cardVisible = false
     this.diveTimer = 0
@@ -2287,26 +2377,28 @@ export class MermaidKingdom {
       this.player.scale.setScalar(1)
       this.player.position.set(this.pos.x, this.pos.y - P_Y_OFF, this.pos.z)
     }
-    // 囚笼 / 公主 / 指引复位
-    if (this.door) this.door.rotation.y = 0
-    if (this.princess) {
-      this.princess.root.position.set(0, -1.8, 0)
-      this.princess.root.rotation.y = Math.PI * 0.85
-    }
-    if (this.guide) this.guide.visible = false
-    if (this.beam) this.beam.visible = false
+    if (!keepProgress) {
+      // 房门 / 公主 / 指引复位
+      if (this.door) this.door.rotation.y = 0
+      if (this.princess) {
+        this.princess.root.position.set(0, -1.8, 0)
+        this.princess.root.rotation.y = Math.PI * 0.85
+      }
+      if (this.guide) this.guide.visible = false
+      if (this.beam) this.beam.visible = false
 
-    // 珠宝全部复原
-    const dummy = new THREE.Object3D()
-    for (const it of this.pickups) {
-      it.collected = false
-      dummy.position.set(it.x, it.y, it.z)
-      dummy.rotation.set(0, it.rotY, 0)
-      dummy.scale.setScalar(it.sc)
-      dummy.updateMatrix()
-      it.mesh.setMatrixAt(it.index, dummy.matrix)
+      // 珠宝全部复原
+      const dummy = new THREE.Object3D()
+      for (const it of this.pickups) {
+        it.collected = false
+        dummy.position.set(it.x, it.y, it.z)
+        dummy.rotation.set(0, it.rotY, 0)
+        dummy.scale.setScalar(it.sc)
+        dummy.updateMatrix()
+        it.mesh.setMatrixAt(it.index, dummy.matrix)
+      }
+      for (const m of this.jewelMeshes) m.instanceMatrix.needsUpdate = true
     }
-    for (const m of this.jewelMeshes) m.instanceMatrix.needsUpdate = true
     this.nearestIdx = -1
   }
 
