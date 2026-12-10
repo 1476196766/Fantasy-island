@@ -66,62 +66,90 @@ function makeMats() {
 }
 
 /**
- * 呼吸面罩：球冠压扁成椭圆凸面当镜片，外面套金属框和橡胶裙边。
- * 全部朝 +Z（模型正面朝向）建模，调用方直接摆在脸上即可。
+ * 潜水镜：两片独立镜片 + 金属镜框（经典双眼造型），
+ * 下半部再接一个软橡胶罩，把鼻子和嘴一起盖住，嘴前装二级头。
+ * 全部朝 +Z（模型正面）建模，调用方直接摆在脸上即可。
  * @param {object} mats
  * @param {number} u 角色世界身高（米），所有尺寸按它换算
  */
 function buildMask(mats, u) {
   const g = new THREE.Group()
-  const R = 0.046 * u   // 镜片半径：约为头宽的一半，再大就会糊住整张脸
+  const R = 0.027 * u          // 单片镜片半径
+  const gap = 0.056 * u        // 两片镜片中心距：外框刚好相切
 
-  // 镜片：取球冠再绕 X 转 90°，极轴指向 +Z，于是凸面朝前
-  const lens = new THREE.Mesh(
-    new THREE.SphereGeometry(R, 26, 18, 0, TAU, 0, 1.2),
-    mats.glass
-  )
-  lens.rotation.x = Math.PI / 2
-  lens.scale.set(1.24, 0.60, 0.94)   // 旋转后：y=厚度、z=高度 → 压成扁椭圆
-  lens.position.z = 0.010 * u
-  g.add(lens)
+  // ---- 两片镜片 + 金属镜框 ----
+  for (const sx of [-1, 1]) {
+    const cx = sx * gap * 0.5
+    // 镜片：球冠绕 X 转 90°，凸面朝前；再压扁成椭圆
+    const lens = new THREE.Mesh(
+      new THREE.SphereGeometry(R, 24, 16, 0, TAU, 0, 1.05),
+      mats.glass
+    )
+    lens.rotation.x = Math.PI / 2
+    lens.scale.set(1.0, 0.62, 0.92)
+    lens.position.set(cx, 0.012 * u, 0.006 * u)
+    g.add(lens)
 
-  // 镜框：椭圆金属环
-  const frame = new THREE.Mesh(
-    new THREE.TorusGeometry(R * 1.02, 0.009 * u, 8, 34),
+    const rim = new THREE.Mesh(
+      new THREE.TorusGeometry(R * 0.99, 0.0055 * u, 8, 30),
+      mats.frame
+    )
+    rim.scale.set(1.0, 0.92, 1)
+    rim.position.set(cx, 0.012 * u, 0.014 * u)
+    g.add(rim)
+  }
+
+  // ---- 鼻梁：两片之间的连接件 ----
+  const bridge = new THREE.Mesh(
+    new THREE.BoxGeometry(gap * 0.34, 0.012 * u, 0.010 * u),
     mats.frame
   )
-  frame.scale.set(1.24, 0.94, 1)
-  frame.position.z = 0.030 * u
-  g.add(frame)
+  bridge.position.set(0, 0.010 * u, 0.016 * u)
+  g.add(bridge)
 
-  // 橡胶裙边：贴着面部，比镜片稍大一圈
-  const skirt = new THREE.Mesh(
-    new THREE.TorusGeometry(R * 1.0, 0.010 * u, 8, 30),
+  // ---- 鼻嘴罩：盖住鼻子和嘴的下半部软罩 ----
+  const cup = new THREE.Mesh(
+    new THREE.SphereGeometry(0.031 * u, 20, 14),
     mats.rubber
   )
-  skirt.scale.set(1.22, 0.92, 1)
-  skirt.position.z = -0.004 * u
-  g.add(skirt)
+  cup.scale.set(1.0, 0.96, 0.70)
+  cup.position.set(0, -0.022 * u, 0.002 * u)
+  g.add(cup)
 
-  // 头带：绕头一圈（圆环法线转到 X 轴）。位置要压到脑后，
-  // 否则它会在脸前面绕成一个"光环"
+  // 罩口软边：贴着人中与下巴，避免看着像个光溜溜的球
+  const lip = new THREE.Mesh(
+    new THREE.TorusGeometry(0.024 * u, 0.0045 * u, 6, 26),
+    mats.rubber
+  )
+  lip.scale.set(1.0, 0.95, 1)
+  lip.position.set(0, -0.022 * u, 0.020 * u)
+  g.add(lip)
+
+  // 二级头（呼吸调节器）：嘴前的小圆筒 + 金属按钮
+  const reg = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.013 * u, 0.015 * u, 0.016 * u, 14),
+    mats.hose
+  )
+  reg.rotation.x = Math.PI / 2
+  reg.position.set(0, -0.026 * u, 0.034 * u)
+  g.add(reg)
+  const btn = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.008 * u, 0.008 * u, 0.005 * u, 12),
+    mats.frame
+  )
+  btn.rotation.x = Math.PI / 2
+  btn.position.set(0, -0.026 * u, 0.043 * u)
+  g.add(btn)
+
+  // ---- 头带：绕到脑后 ----
   const strap = new THREE.Mesh(
-    new THREE.TorusGeometry(R * 1.16, 0.0075 * u, 6, 22),
+    new THREE.TorusGeometry(0.050 * u, 0.006 * u, 6, 24),
     mats.rubber
   )
   strap.rotation.y = Math.PI / 2
-  strap.scale.set(1, 0.92, 1)
-  strap.position.z = -0.070 * u
+  strap.scale.set(1, 0.94, 1)
+  strap.position.set(0, 0.008 * u, -0.028 * u)
   g.add(strap)
-
-  // 咬嘴 + 二级头：面罩下方伸出的一小段
-  const mouth = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.011 * u, 0.013 * u, 0.030 * u, 10),
-    mats.rubber
-  )
-  mouth.rotation.x = Math.PI / 2
-  mouth.position.set(0, -R * 0.62, 0.012 * u)
-  g.add(mouth)
 
   return g
 }
