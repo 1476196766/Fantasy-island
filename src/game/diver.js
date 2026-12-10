@@ -126,18 +126,20 @@ function buildMask(mats, u) {
   return g
 }
 
-/** 双瓶氧气：两只胶囊 + 箍 + 阀门手轮，竖着背在背后 */
+/** 双瓶氧气：两只胶囊 + 箍 + 阀门手轮，竖着背在背后。
+ *  瓶身长度按「后背」来定 —— 从肩胛到腰差不多是身高的 1/3，
+ *  之前的 0.165 只有半截，看着像两个小罐子。 */
 function buildTank(mats, u) {
   const g = new THREE.Group()
-  const r = 0.028 * u
-  const len = 0.165 * u
+  const r = 0.034 * u
+  const len = 0.262 * u
   for (const sx of [-1, 1]) {
-    const x = sx * 0.043 * u
+    const x = sx * 0.045 * u
     const body = new THREE.Mesh(new THREE.CapsuleGeometry(r, len, 8, 18), mats.tank)
     body.position.set(x, 0, 0)
     g.add(body)
 
-    for (const by of [-0.05, 0.06]) {
+    for (const by of [-0.088, 0.088]) {
       const band = new THREE.Mesh(
         new THREE.TorusGeometry(r * 1.04, 0.0045 * u, 6, 20),
         mats.tankTrim
