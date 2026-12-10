@@ -303,12 +303,13 @@ export function createDiver(heroRoot, opts = {}) {
   /* ---------------- 2. 找骨骼，记下基准角度 ---------------- */
   const NAMES = [
     'Spine', 'Spine1', 'Spine2', 'Neck', 'Head',
-    'LeftArm', 'RightArm', 'LeftForeArm', 'RightForeArm',
+    'LeftArm', 'RightArm', 'LeftForeArm', 'RightForeArm', 'LeftHand', 'RightHand',
     'LeftUpLeg', 'RightUpLeg', 'LeftLeg', 'RightLeg',
     'LeftFoot', 'RightFoot',
   ]
   const bones = {}
   const base = {}
+  const baseQuat = {}
   if (body) {
     for (const n of NAMES) {
       let b = null
@@ -318,7 +319,7 @@ export function createDiver(heroRoot, opts = {}) {
         body.traverse((o) => { if (!b && o.isBone && o.name.endsWith(n)) b = o })
       }
       bones[n] = b
-      if (b) base[n] = b.rotation.clone()
+      if (b) { base[n] = b.rotation.clone(); baseQuat[n] = b.quaternion.clone() }
     }
   }
 
@@ -332,8 +333,9 @@ export function createDiver(heroRoot, opts = {}) {
   gear.add(mask)
 
   const tank = buildTank(mats, worldH)
-  // 氧气瓶在背后 = +Z 那一侧。放在 -Z 会跑到肚子下面去
-  tank.position.set(0, 0.495 * worldH, 0.068 * worldH)
+  // 氧气瓶在背后 = +Z 那一侧。放在 -Z 会跑到肚子下面去。
+  // 中心抬到后背中段（肩胛 ~0.80H、腰 ~0.47H 的中点），瓶身才不会只贴住腰。
+  tank.position.set(0, 0.635 * worldH, 0.062 * worldH)
   tank.rotation.x = 0.10
   gear.add(tank)
 
@@ -431,6 +433,42 @@ export function createDiver(heroRoot, opts = {}) {
   alignToBone(footL, bones.LeftFoot)
   alignToBone(footR, bones.RightFoot)
 
+  /* ---------------- 3.5 手臂目标方向 ----------------
+     混模型的 T-pose 是平举的，靠欧拉角硬拧很容易拧到身后去（之前就是）。
+     这里改成「定方向」：记下静止时每根手臂骨骼在父空间里的指向，
+     每帧把大臂/小臂转到角色正前方（模型局部 -Z），
+     于是不管身体怎么前倾、怎么侧摆，手都保持在身前。 */
+  const armTargets = {}
+  if (body) {
+    const pA = new THREE.Vector3()
+    const pB = new THREE.Vector3()
+    const qT = new THREE.Quaternion()
+    const dirInParent = (bone, child) => {
+      bone.parent.getWorldQuaternion(qT).invert()
+      bone.getWorldPosition(pA)
+      child.getWorldPosition(pB)
+      return pB.clone().sub(pA).normalize().applyQuaternion(qT)
+    }
+    const sideOf = (bone) => {
+      bone.getWorldPosition(pA)
+      inner.worldToLocal(pA)
+      return pA.x >= 0 ? 1 : -1
+    }
+    const pairs = [
+      ['LeftArm', 'LeftForeArm'], ['RightArm', 'RightForeArm'],
+      ['LeftForeArm', 'LeftHand'], ['RightForeArm', 'RightHand'],
+    ]
+    for (const [n, cn] of pairs) {
+      const b = bones[n]
+      let c = bones[cn]
+      if (!c && b) c = b.children.find((o) => o.isBone) || null
+      if (!b || !c || !baseQuat[n]) continue
+      const armName = n.replace('ForeArm', 'Arm')
+      const sideBone = bones[armName] || b
+      armTargets[n] = { baseDir: dirInParent(b, c), side: sideOf(sideBone) }
+    }
+  }
+
   /* ---------------- 4. 动画状态 ---------------- */
   let leanCur = -0.30
   let bobT = 0
@@ -496,13 +534,38 @@ export function createDiver(heroRoot, opts = {}) {
       setR('LeftLeg', 'x', Math.max(0, sw) * kick * 1.7)
       setR('RightLeg', 'x', Math.max(0, sw2) * kick * 1.7)
 
-      /* T-pose 的手臂是平举的，直接游会像在飞。这里先绕 Z 轴把手臂压到
-         身体侧前方，再叠一点划水的小幅摆动。左右符号相反是因为骨骼左右镜像；
-         若某个模型的轴方向不同，只需要改这里的四个符号。 */
-      setR('LeftArm', 'z', -1.10 + sw2 * 0.12)
-      setR('RightArm', 'z', 1.10 + sw * 0.12)
-      setR('LeftForeArm', 'z', -0.32 + Math.max(0, sw2) * 0.16)
-      setR('RightForeArm', 'z', 0.32 + Math.max(0, sw) * 0.16)
+      /* 手臂：水肺潜水靠脚蹼推进，手臂保持前伸滑行（streamline），
+         只叠一点很小的打水漂摆。之前用欧拉角把手臂拧到了身后，
+         看起来像倒着举手，这里改成按方向求解。 */
+      if (body && armTargets.LeftArm) {
+        const qW = new THREE.Quaternion()
+        const qP = new THREE.Quaternion()
+        const dv = new THREE.Vector3()
+        const aim = (name, dx, dy, dz) => {
+          const tg = armTargets[name]
+          const b = bones[name]
+          if (!tg || !b) return
+          dv.set(dx, dy, dz).normalize()
+          inner.getWorldQuaternion(qW)
+          dv.applyQuaternion(qW)                // 局部方向 → 世界方向
+          b.parent.getWorldQuaternion(qP).invert()
+          dv.applyQuaternion(qP)                // 世界方向 → 父骨骼空间
+          qP.setFromUnitVectors(tg.baseDir, dv)
+          b.quaternion.copy(baseQuat[name]).premultiply(qP)
+        }
+        const sway = Math.sin(t * 1.9) * 0.05
+        for (const [arm, fore] of [['LeftArm', 'LeftForeArm'], ['RightArm', 'RightForeArm']]) {
+          const tg = armTargets[arm]
+          if (!tg) continue
+          const s = tg.side
+          /* 注意坐标系：模型是直立绑定的，趴平之后「前进方向」是局部 +Y
+             （头顶指向游动方向），不是 -Z。手臂沿 +Y 伸到头前方，
+             再略微外张、略微偏向脸那一侧（-Z），就是标准的前伸滑行。 */
+          aim(arm, s * (0.24 + sway), 1, -0.10)
+          // 小臂：几乎顺延大臂，只内收一点，避免整条手臂像一根直棍
+          aim(fore, s * (0.10 - sway * 0.5), 1, -0.03)
+        }
+      }
 
       setR('Spine2', 'y', Math.sin(t * 1.1) * 0.05)
       setR('Head', 'x', -0.05 + Math.sin(t * 0.9) * 0.025)
