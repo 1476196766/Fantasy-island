@@ -2003,8 +2003,8 @@ export class MermaidKingdom {
     move.normalize()
     const sprint = k.has('shift')
     const spd = sprint ? 6.4 : 3.4
-    this.walking = true
-    this.running = sprint
+    const px = this.pos.x
+    const pz = this.pos.z
     this.pos.x += move.x * spd * dt
     this.pos.z += move.z * spd * dt
 
@@ -2018,6 +2018,12 @@ export class MermaidKingdom {
       this.pos.x = isl.x + (dx / r) * maxR
       this.pos.z = isl.z + (dz / r) * maxR
     }
+
+    // 顶着沙滩边界还按着 W 时人被卡住，这时不该原地踏步
+    const actual = Math.hypot(this.pos.x - px, this.pos.z - pz)
+    const wanted = spd * dt
+    this.walking = actual > wanted * 0.35
+    this.running = sprint && this.walking
     // 面朝移动方向。主角模型的脸朝局部 +Z（和捕鱼世界 updateWalk 里
     // rotation.y = atan2(mx, mz) 一致），所以这里不加 π——
     // 加了会变成「背对前方倒着走」，正是之前那个方向反了的问题。
