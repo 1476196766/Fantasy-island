@@ -1814,7 +1814,7 @@ export class MermaidKingdom {
       this.cardVisible = false
       this.hooks.onSkillCard?.(false)
       this.phase = 'ready'
-      this.hooks.onHint?.('按 Tab 潜入海底')
+      this.hooks.onHint?.('WASD 走动 · Shift 加速 · Tab 潜入海底')
     }
   }
 
@@ -1917,19 +1917,51 @@ export class MermaidKingdom {
     this.bubbles.visible = under > 0.2
   }
 
+  /** 岛上行走：和捕鱼世界一样 WASD 四向 + Shift 加速，范围限制在沙滩内 */
+  moveOnIsland(dt) {
+    const k = this.keys
+    const fwd = new THREE.Vector3(-Math.sin(this.camYaw), 0, -Math.cos(this.camYaw))
+    const right = new THREE.Vector3(Math.cos(this.camYaw), 0, -Math.sin(this.camYaw))
+    const move = new THREE.Vector3()
+    if (k.has('w')) move.add(fwd)
+    if (k.has('s')) move.sub(fwd)
+    if (k.has('d')) move.add(right)
+    if (k.has('a')) move.sub(right)
+    if (move.lengthSq() < 1e-4) return
+
+    move.normalize()
+    const spd = k.has('shift') ? 6.4 : 3.4
+    this.pos.x += move.x * spd * dt
+    this.pos.z += move.z * spd * dt
+
+    // 别走进海里：卡在沙滩半径内
+    const isl = KINGDOM.island
+    const dx = this.pos.x - isl.x
+    const dz = this.pos.z - isl.z
+    const r = Math.hypot(dx, dz)
+    const maxR = isl.r - 2.0
+    if (r > maxR) {
+      this.pos.x = isl.x + (dx / r) * maxR
+      this.pos.z = isl.z + (dz / r) * maxR
+    }
+    // 面朝移动方向（模型正面是局部 -Z）
+    this.yaw = Math.atan2(move.x, move.z)
+  }
+
   updatePlayer(dt, t) {
     const P = this.player
     if (!P) return
 
-    // 出生在岛上：站着不动，等对白
+    // 出生在岛上：等对白；进入 ready 后可以像捕鱼世界那样走动
     if (this.phase === 'intro' || this.phase === 'card' || this.phase === 'ready') {
+      if (this.phase === 'ready') this.moveOnIsland(dt)
       if (this.human) {
         this.human.position.set(this.pos.x, GROUND_Y, this.pos.z)
-        this.human.rotation.y = this.yaw
+        this.human.rotation.y = this.yaw + Math.PI
         this.human.visible = true
       }
       P.visible = false
-      // 站在岛上：等玩家按 Tab 潜下去（Tab 在 onKey 里处理）
+      // 站在岛上：WASD 走动，Tab 潜下去（Tab 在 onKey 里处理）
       return
     }
 
