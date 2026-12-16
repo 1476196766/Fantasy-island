@@ -138,12 +138,12 @@ export function createHomeIsland(opts = {}) {
   // ---------------- 别墅 ----------------
   const villa = createHomeVilla()
   // 房子往后放一点，给前院留空间
-  const HOUSE_Z = 7.5
+  const HOUSE_Z = 8.35
   villa.group.position.set(0, GRASS_Y - 0.14, HOUSE_Z)
   group.add(villa.group)
 
   // 房子实心碰撞盒（世界坐标由 engine 用 center 换算）
-  const houseBoxLocal = { x: 0, z: HOUSE_Z, hw: 6.6, hd: 5.2 }
+  const houseBoxLocal = { x: 0, z: HOUSE_Z, hw: 9.64, hd: 6.7 }
 
   // ---------------- 院子栅栏 + 栅栏门 ----------------
   const YARD = { x0: -8.2, x1: 8.2, zFront: 0.4, zBack: -10.6 }   // zBack 靠海一侧
@@ -334,7 +334,7 @@ export function createHomeIsland(opts = {}) {
       guard++
       const x = rand(-15, 15)
       const z = rand(13, 26)
-      if (Math.hypot(x, z - HOUSE_Z) < 7.2) continue
+      if (Math.abs(x) < 10.9 && Math.abs(z - HOUSE_Z) < 7.8) continue
       if (Math.hypot(x, z) > GRASS_R - 1.5) continue
       if (spots.some((s) => Math.hypot(s.x - x, s.z - z) < 4.2)) continue
       spots.push({ x, z })
@@ -363,7 +363,7 @@ export function createHomeIsland(opts = {}) {
       const x = Math.cos(a) * r
       const z = Math.sin(a) * r
       // 避开房子、院子、石板路
-      if (Math.abs(x) < 10 && z > -12 && z < 16) continue
+      if (Math.abs(x) < 13.5 && z > -12 && z < 19) continue
       if (Math.abs(x) < 3.2 && z < 6) continue
       if (spots.some((s) => Math.hypot(s.x - x, s.z - z) < 4.0)) continue
       spots.push({ x, z })

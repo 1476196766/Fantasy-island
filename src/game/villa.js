@@ -294,6 +294,7 @@ export function createShopVilla() {
         map: makeSignTexture(), roughness: 0.66, emissive: '#0f3b60', emissiveIntensity: 0.1,
       })
     )
+    face.name = 'shop-sign'
     face.position.set(0, signY, frontZ - 0.25)
     face.rotation.y = Math.PI     // 面向 -z
     g.add(face)
