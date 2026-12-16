@@ -1,18 +1,19 @@
 /**
  * ============================================================
- *  玩家角色的外部模型（Mixamo 跑步动画 FBX）
+ *  玩家角色的外部模型（GLB + 外置贴图，FBX 备用）
  *  - 载入后返回 { root, mixer, action, size, box }
  *  - 由 boat.js 负责缩放、对齐脚底、挂到角色容器上
  *  - 动画只在岛上移动时播放；在船上保持静止姿态
  * ============================================================
  */
 import * as THREE from 'three'
-import { FBXLoader } from 'three/addons/loaders/FBXLoader.js'
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 
 /* 用 BASE_URL 拼接，避免作品被托管在子路径时 404 */
-const MODEL_BASE = `${import.meta.env.BASE_URL}models/`
+const MODEL_BASE = `${import.meta.env?.BASE_URL ?? './'}models/`
 
-export const HERO_URL = `${MODEL_BASE}Running.fbx`
+export const HERO_URL = `${MODEL_BASE}Running.glb`
+export const HERO_FBX_URL = `${MODEL_BASE}Running.fbx`
 /** 模型内嵌贴图的备份（内嵌解析失败时用），与 FBX 里的 BaseColor 同一张 */
 export const HERO_TEX = `${MODEL_BASE}Textures/hero_basecolor.jpg`
 
@@ -22,8 +23,8 @@ export const HERO_TEX = `${MODEL_BASE}Textures/hero_basecolor.jpg`
  * 暗部发灰，看起来「颜色太暗、不够鲜亮」。这里在材质里做一次提亮 + 提饱和。
  */
 const LOOK = {
-  lift: 0.32,     // 中间调提亮（0/1 两端不动，保住发丝的浅蓝层次）
-  sat: 1.32,      // 饱和度
+  lift: 0.23,     // 保留浅色头发和衣料的层次
+  sat: 1.13,
   gain: 1.0,      // 整体增益
   contrast: 1.24, // 对比：藏青配饰压回深蓝，白布不糊成一片
   auLift: 0.08,   // 自发光垫底（用同一张贴图，避免背光面发黑）
@@ -240,7 +241,7 @@ function makeHeroMaterial(src, map) {
   return m
 }
 
-function upgradeHeroMaterials(obj) {
+function upgradeHeroMaterials(obj, legacy) {
   let hasMap = false
   obj.traverse((o) => {
     if (!o.isMesh) return
@@ -248,6 +249,8 @@ function upgradeHeroMaterials(obj) {
     // 低分辨率 shadow map 的自阴影会把脸和裙摆压灰，人物只投影、不接收投影
     o.receiveShadow = false
     o.frustumCulled = false
+    // 新 GLB 直接保留 GLTFLoader 解析的材质、UV 通道和纹理方向。
+    if (!legacy) return
     const srcList = Array.isArray(o.material) ? o.material : [o.material]
     const made = srcList.map((s) => {
       const map = s?.map || null
@@ -284,15 +287,15 @@ function applyFallbackMap(obj) {
 export function loadHero(url = HERO_URL) {
   const t0 = performance.now()
   return new Promise((resolve, reject) => {
-    const loader = new FBXLoader()
-    loader.load(
-      url,
-      (obj) => {
+    /* 线上先取 4MB 的 GLB；万一没转成功或加载失败，退回原来的 20MB FBX。
+       FBX 里内嵌着一堆原始贴图，20MB 基本全是它们 —— 线上首屏要等好几分钟，
+       人物一直不出现，所以默认走 GLB。 */
+    const build = (obj, animations, legacy = true) => {
         const box = new THREE.Box3().setFromObject(obj)
         const size = new THREE.Vector3()
         box.getSize(size)
 
-        const clip = obj.animations?.[0] || null
+        const clip = animations?.[0] || null
         if (clip) stripRootMotion(clip)
 
         const mixer = new THREE.AnimationMixer(obj)
@@ -304,8 +307,8 @@ export function loadHero(url = HERO_URL) {
           action.setEffectiveWeight(1)
         }
 
-        const hasMap = upgradeHeroMaterials(obj)
-        if (!hasMap) applyFallbackMap(obj)
+        const hasMap = upgradeHeroMaterials(obj, legacy)
+        if (legacy && !hasMap) applyFallbackMap(obj)
 
         // 站立姿势：从 bind pose 把手臂放下并往外撑开（Mixamo 的 bind 是 A 字手）
         const idlePose = buildIdlePose(obj)
@@ -349,9 +352,39 @@ export function loadHero(url = HERO_URL) {
         }
 
         resolve({ root: obj, mixer, action, clip, size, box, setIdle, setIdleCfg, setRun, idlePose, runLift, loadMs: Math.round(performance.now() - t0) })
+    }
+
+    // GLB 沿用 FBX 的原始 UV 与外置贴图，几何和纹理并行下载。
+    const textureReady = url === HERO_URL ? new THREE.TextureLoader().loadAsync(HERO_TEX).catch(() => null) : null
+    const loadFbxFallback = () => {
+      console.warn('[hero] GLB 载入失败，回退 FBX（体积大，首次加载会慢）')
+      import('three/addons/loaders/FBXLoader.js')
+        .then(({ FBXLoader }) => new FBXLoader().loadAsync(HERO_FBX_URL))
+        .then(obj => build(obj, obj.animations))
+        .catch(reject)
+    }
+    new GLTFLoader().load(
+      url,
+      async (gltf) => {
+        try {
+          const data = gltf.parser.json
+          const legacy = url === HERO_URL && !data.textures?.length && data.materials?.length === 1 &&
+            data.materials[0].name === 'tripo_mat_a4b0caa1' && data.asset.generator?.startsWith('THREE.GLTFExporter')
+          if (legacy) {
+            const map = await textureReady
+            if (!map) throw new Error('角色贴图加载失败')
+            gltf.scene.traverse(o => {
+              if (o.isMesh) for (const material of [].concat(o.material)) material.map = map
+            })
+          }
+          build(gltf.scene, gltf.animations, !!legacy)
+        } catch (e) {
+          console.warn('[hero] GLB 解析失败，回退 FBX', e)
+          loadFbxFallback()
+        }
       },
       undefined,
-      reject
+      loadFbxFallback
     )
   })
 }
