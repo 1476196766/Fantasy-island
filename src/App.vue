@@ -8,6 +8,7 @@
  */
 import { ref, reactive, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { FishingGame } from './game/engine.js'
+import { pauseAudio, setGameVolume } from './game/audio.js'
 import { TOOL_LEVELS, MYSTIC } from './game/config.js'
 import CapsulePuzzle from './components/CapsulePuzzle.vue'
 import StartScene from './components/StartScene.vue'
@@ -69,8 +70,8 @@ function onKingdomHint(s) {
 }
 function onJewelPickup(p) {
   realmPickup.value = { ...p, stamp: ++realmPickSeq }   // 变量名原本写成了 jewelPickup，拾取时必然抛错
-  clearTimeout(realmPickTimer)
-  realmPickTimer = setTimeout(() => (realmPickup.value = null), 1600)
+  cancelUi(realmPickTimer)
+  realmPickTimer = scheduleUi(() => (realmPickup.value = null), 1600)
 }
 function onJewelFragments(n, t) {
   jewelFragments.value = n
@@ -111,6 +112,10 @@ function selectTool(level) {
 const toast = ref('')
 const toastType = ref('info')
 const shaking = ref(false)
+const shakeEnabled = ref(true)
+const volume = ref(100)
+watch(volume, value => setGameVolume(value / 100))
+watch(phase, value => pauseAudio(value !== 'playing'), { immediate: true, flush: 'sync' })
 let toastTimer = 0
 // 捕获反馈：每捕到一条鱼都单独弹一条（撒网一次捕多条时会向上堆叠）
 const catchFeed = ref([])
@@ -159,25 +164,25 @@ function onDayTime(info) {
 }
 function onNightWarning(sec) {
   nightWarning.value = sec || 15
-  clearTimeout(nightWarnTimer)
+  cancelUi(nightWarnTimer)
   if (sec === 15) {
     // 最后 15 秒：横幅常驻，显示实时倒计时，入夜后自动消失
     nightWarnTimer = 0
   } else {
     // 30 秒：只提示 4 秒就自动收起
-    nightWarnTimer = setTimeout(() => (nightWarning.value = 0), 4000)
+    nightWarnTimer = scheduleUi(() => (nightWarning.value = 0), 4000)
   }
 }
 /** 海啸警告：比黑夜警告严重得多 —— 红黑警报样式，停留更久 */
 function onTsunamiWarning(sec) {
   tsunamiWarn.value = sec || 30
-  clearTimeout(tsunamiWarnTimer)
+  cancelUi(tsunamiWarnTimer)
   if (sec === 15) {
     // 15 秒：常驻到海啸真正登陆（倒计时归零），登陆后由 onDrownStart / onTsunamiSafe 收起
     tsunamiWarnTimer = 0
   } else {
     // 30 秒：只提示 6.5 秒就自动收起，不做实时倒计时
-    tsunamiWarnTimer = setTimeout(() => (tsunamiWarn.value = 0), 6500)
+    tsunamiWarnTimer = scheduleUi(() => (tsunamiWarn.value = 0), 6500)
   }
 }
 
@@ -187,7 +192,7 @@ watch(
   (s) => {
     if (s === 'night') {
       nightWarning.value = 0
-      clearTimeout(nightWarnTimer)
+      cancelUi(nightWarnTimer)
       nightWarnTimer = 0
     }
   }
@@ -196,13 +201,13 @@ watch(
 function onDrownStart() {
   drowning.value = true
   tsunamiWarn.value = 0        // 已经被卷走了，警报横幅收起
-  clearTimeout(tsunamiWarnTimer)
+  cancelUi(tsunamiWarnTimer)
   tsunamiWarnTimer = 0
 }
 /** 海啸登陆但玩家已在院子里 → 警报横幅收起，改为安全提示 */
 function onTsunamiLand(safe) {
   tsunamiWarn.value = 0
-  clearTimeout(tsunamiWarnTimer)
+  cancelUi(tsunamiWarnTimer)
   tsunamiWarnTimer = 0
   if (safe) showToast('🌊 海啸来了！你在院子里安然无恙', 'danger')
 }
@@ -221,23 +226,43 @@ function onGameOver() {
   drowning.value = false
   gameOver.value = true
   gameOverReady.value = false
-  clearTimeout(gameOverTimer)
-  gameOverTimer = setTimeout(() => (gameOverReady.value = true), 1500)
+  cancelUi(gameOverTimer)
+  gameOverTimer = scheduleUi(() => (gameOverReady.value = true), 1500)
 }
 function onNightPenalty() {
   nightPenalty.value = true
-  clearTimeout(nightPenaltyTimer)
-  nightPenaltyTimer = setTimeout(() => (nightPenalty.value = false), 4200)
+  cancelUi(nightPenaltyTimer)
+  nightPenaltyTimer = scheduleUi(() => (nightPenalty.value = false), 4200)
 }
 
 /** 被鲨鱼 / 电鳗撞到时的金币飘字 */
 function onDamage(v) {
   damageFlash.value = v
-  clearTimeout(damageTimer)
-  damageTimer = setTimeout(() => (damageFlash.value = 0), 1400)
+  cancelUi(damageTimer)
+  damageTimer = scheduleUi(() => (damageFlash.value = 0), 1400)
 }
 
 let game = null
+
+// 所有演出、提示都按模拟时间计时，暂停、回到菜单时保留剩余时长。
+const uiTimers = new Set()
+function scheduleUi(callback, ms) {
+  const timer = { callback, remaining: ms }
+  uiTimers.add(timer)
+  return timer
+}
+function cancelUi(timer) {
+  uiTimers.delete(timer)
+}
+function updateUi(dt) {
+  if (!uiTimers.size) return
+  for (const timer of [...uiTimers]) {
+    timer.remaining -= dt * 1000
+    if (timer.remaining <= 0 && uiTimers.delete(timer)) {
+      try { timer.callback() } catch (error) { console.error('[UI] 提示更新失败', error) }
+    }
+  }
+}
 
 // ---------- 工具信息（单线） ----------
 const toolInfo = computed(() => TOOL_LEVELS[state.toolLevel] || TOOL_LEVELS[0])
@@ -247,8 +272,8 @@ const hasBait = computed(() => toolInfo.value.bait)
 function showToast(msg, type = 'info') {
   toast.value = msg
   toastType.value = type
-  clearTimeout(toastTimer)
-  toastTimer = setTimeout(() => (toast.value = ''), 2400)
+  cancelUi(toastTimer)
+  toastTimer = scheduleUi(() => (toast.value = ''), 2400)
 }
 
 function onCatch(fish, gold) {
@@ -256,12 +281,13 @@ function onCatch(fish, gold) {
   const entry = {
     id,
     name: fish?.name || '海货',
+    count: fish?.count ?? 1,
     gold,
     size: fish?.size || 1,
   }
   // 只留一条提示：每捕到一条就覆盖上一条（不堆叠），动画重播一次
   catchFeed.value = [entry]
-  setTimeout(() => {
+  scheduleUi(() => {
     catchFeed.value = catchFeed.value.filter((c) => c.id !== id)
   }, 1600)
 }
@@ -269,7 +295,7 @@ function onCatch(fish, gold) {
 /** 被鲨鱼撞到时屏幕震动 */
 function shakeScreen() {
   shaking.value = true
-  setTimeout(() => (shaking.value = false), 550)
+  scheduleUi(() => (shaking.value = false), 550)
 }
 
 // ---------- 界面控制 ----------
@@ -293,37 +319,67 @@ function toggleShop() {
   }
 }
 
-function togglePause() {
-  if (phase.value === 'menu') return // 开始界面不响应 Esc
-  if (phase.value === 'playing') {
-    phase.value = 'paused'
-    game?.setControlLock(true)
-  } else if (phase.value === 'paused') {
-    phase.value = 'playing'
-    game?.setControlLock(shopOpen.value)
-  }
+const confirmRestart = ref(false)
+const quality = ref('balanced')
+const qualityOptions = { eco: '节能', balanced: '均衡', high: '高清' }
+const upgradeGap = computed(() => Math.max(0, (toolNext.value?.cost ?? 0) - state.gold))
+const objective = computed(() => {
+  if (tsunamiWarn.value > 0 || nightWarning.value > 0) return '尽快回家，进入院子避险'
+  if (state.mysticOpen) return '驶向迷雾中的时空隧道'
+  if (state.capsule) return '查看时光胶囊，寻找隧道入口'
+  if (!toolNext.value) return '查看时光胶囊拼图'
+  if (!upgradeGap.value) return nearShopTip.value ? `按 Tab 升级${toolNext.value.name}` : '金币已足够，靠岸后前往渔具摊'
+  if (!state.fishCount) return '靠近鱼群，让鱼进入捕捞圈后按空格'
+  return `${toolNext.value.name} · 还差 ${upgradeGap.value} 金币`
+})
+
+function changeQuality(mode) {
+  if (!Object.hasOwn(qualityOptions, mode)) return
+  quality.value = mode
+  game?.setQuality(mode)
 }
 
-/** 返回开始界面（保留当前进度） */
+// 暂停不改写商店、拼图和过场原有的输入锁。
+function togglePause() {
+  if (phase.value === 'menu' || gameOver.value) return
+  if (confirmRestart.value) { confirmRestart.value = false; return }
+  phase.value = phase.value === 'playing' ? 'paused' : 'playing'
+  game?.setPaused(phase.value === 'paused')
+}
+function pauseOnBlur() {
+  game?.releaseControls()
+  if (phase.value === 'playing' && !gameOver.value) togglePause()
+}
+function onVisibility() {
+  if (document.hidden) pauseOnBlur()
+}
+
 function backToMenu() {
-  shopOpen.value = false
-  gameOver.value = false
-  gameOverReady.value = false
-  drowning.value = false
-  tsunamiWarn.value = 0
-  nightWarning.value = 0
+  confirmRestart.value = false
+  game?.setPaused(true)
   phase.value = 'menu'
-  game?.setControlLock(true) // 世界继续渲染为背景，船锁定
 }
 
 function startGame() {
+  if (gameOver.value) return restart()
+  if (!game?.paused) game?.setControlLock(false)
   phase.value = 'playing'
-  shopOpen.value = false
   game?.setRunning(true)
-  game?.setControlLock(false)
+  game?.setPaused(false)
 }
 
 function restart() {
+  confirmRestart.value = false
+  uiTimers.clear()
+  toolGained.value = pendingFragment.value = null
+  toolGainActive.value = nearShopTip.value = nightPenalty.value = shaking.value = false
+  damageFlash.value = 0
+  toast.value = ''
+  catchFeed.value = []
+  onRealmExitKeepProgress()
+  jewelFragments.value = 0
+  jewelKey.value = realmMissionDone.value = false
+  game?.setPaused(false)
   phase.value = 'playing'
   shopOpen.value = false
   gameOver.value = false
@@ -345,7 +401,7 @@ function restart() {
   puzzleHighlight.value = -1
   capsuleCinema.value = false
   capsuleReadyToPlay = false
-  cinemaTimers.forEach(clearTimeout)
+  cinemaTimers.forEach(cancelUi)
   cinemaTimers = []
   mysticDialog.value = false
   mysticLocked.value = false
@@ -377,16 +433,16 @@ function buyUpgrade() {
     icon: toolIcon(nextLv),
     prevRadius: (TOOL_LEVELS[nextLv - 1] || TOOL_LEVELS[0]).radius,
   }
-  clearTimeout(toolGainTimer)
-  toolGainTimer = setTimeout(dismissToolGain, 1900)
+  cancelUi(toolGainTimer)
+  toolGainTimer = scheduleUi(dismissToolGain, 1900)
 }
 
 /** 关掉「获得渔具」卡片；如果这时还有待展示的胶囊碎片，接着弹出来 */
 function dismissToolGain() {
-  clearTimeout(toolGainTimer)
+  cancelUi(toolGainTimer)
   toolGained.value = null
   toolGainActive.value = false
-  if (pendingFragment.value) setTimeout(tryOpenPuzzle, 300)
+  if (pendingFragment.value) scheduleUi(tryOpenPuzzle, 300)
 }
 
 // ---------- 时光胶囊拼图 ----------
@@ -435,15 +491,15 @@ function playCapsuleCinema() {
   capsuleCinema.value = true
   cinemaStep.value = 0
   game?.setControlLock(true)
-  cinemaTimers.forEach(clearTimeout)
+  cinemaTimers.forEach(cancelUi)
   cinemaTimers = [1, 2, 3, 4].map((s, i) =>
-    setTimeout(() => (cinemaStep.value = s), 650 + i * 1050)
+    scheduleUi(() => (cinemaStep.value = s), 650 + i * 1050)
   )
 }
 
 function closeCinema() {
   capsuleCinema.value = false
-  cinemaTimers.forEach(clearTimeout)
+  cinemaTimers.forEach(cancelUi)
   cinemaTimers = []
   game?.setControlLock(false)
   showToast('🌀 神秘海域已解锁 —— 驶向两座小岛东侧的外海', 'success')
@@ -453,8 +509,8 @@ function closeCinema() {
 let lockedTimer = 0
 function onMysticLocked() {
   mysticLocked.value = true
-  clearTimeout(lockedTimer)
-  lockedTimer = setTimeout(() => (mysticLocked.value = false), 3200)
+  cancelUi(lockedTimer)
+  lockedTimer = scheduleUi(() => (mysticLocked.value = false), 3200)
 }
 
 function onMysticPrompt() {
@@ -481,6 +537,19 @@ function onEnteringMystic() {
 function onMermaidRealm() {
   enteringMystic.value = false
   mermaidRealm.value = true
+}
+
+/**
+ * 快捷键从人鱼王国回到捕鱼世界时调用：只收起王国界面，
+ * 金币、钥匙碎片（jewelFragments）、钥匙（jewelKey）、已救出进度都保留不重置。
+ */
+function onRealmExitKeepProgress() {
+  mermaidRealm.value = false
+  realmDialogue.value = { active: false, lines: [], index: 0, kind: '' }
+  realmCard.value = false
+  realmHint.value = ''
+  realmPickup.value = null
+  realmPhase.value = ''
 }
 
 function leaveMermaid() {
@@ -533,6 +602,7 @@ onMounted(() => {
       state,
       toast: showToast,
       onCatch,
+      onFrame: updateUi,
       toggleShop,
       togglePause,
       onBait: (active, sec) => {
@@ -566,22 +636,30 @@ onMounted(() => {
       onRescueStart,
       onRescueDone,
       onRealmPhase,
+      onRealmExitKeepProgress,
       shake: shakeScreen,
     })
     // 开始界面：世界渲染为背景（海面/鱼群动画），船锁定等待进入
     game.setRunning(true)
     game.setControlLock(true)
+    window.addEventListener('blur', pauseOnBlur)
+    document.addEventListener('visibilitychange', onVisibility)
   } catch (e) {
     console.error('[App] 游戏初始化失败:', e && e.stack ? e.stack : e)
     webglError.value = e?.message || String(e)
   }
 })
 
-onBeforeUnmount(() => game?.dispose())
+onBeforeUnmount(() => {
+  window.removeEventListener('blur', pauseOnBlur)
+  document.removeEventListener('visibilitychange', onVisibility)
+  uiTimers.clear()
+  game?.dispose()
+})
 </script>
 
 <template>
-  <div class="game-root" :class="{ shake: shaking, 'in-realm': mermaidRealm, 'in-cine': enteringMystic }">
+  <div class="game-root" :class="{ shake: shaking && shakeEnabled && phase === 'playing', 'in-realm': mermaidRealm, 'in-cine': enteringMystic }">
     <canvas ref="canvasRef" class="gl-canvas"></canvas>
 
     <!-- WebGL 不可用提示 -->
@@ -599,10 +677,11 @@ onBeforeUnmount(() => game?.dispose())
     <!-- ==================== 开始界面 ==================== -->
     <transition name="fade">
       <div v-if="phase === 'menu'" class="overlay start-screen">
-        <StartScene @start="startGame" />
+        <StartScene :resume="!!game?.paused && !gameOver" @start="startGame" />
       </div>
     </transition>
 
+    <div class="gameplay" :inert="phase !== 'playing'" :hidden="phase === 'menu'">
     <!-- ==================== HUD（人鱼王国里整层隐藏，两套玩法互不干扰） ==================== -->
     <div v-if="!mermaidRealm" class="hud">
       <div class="hud-left">
@@ -626,7 +705,10 @@ onBeforeUnmount(() => game?.dispose())
         </div>
       </div>
       <div class="hud-right">
-        <div class="op-hint">WASD 航行 · Shift 加速 · 空格捕鱼 · 右键转视角 · Z 鱼饵 · 1~6 换渔具 · Tab 岛上进商店/切视角 · Esc 暂停</div>
+        <div class="op-hint" v-if="phase === 'playing' && !shopOpen && !gameOver">
+          <strong>{{ objective }}</strong>
+          <span>WASD 移动 · Shift 加速 · Esc 暂停与操作说明</span>
+        </div>
         <div v-if="baitActive" class="cooldown bait">🍤 鱼饵剩余 {{ Math.ceil(baitTimeLeft) }}s</div>
       </div>
     </div>
@@ -872,7 +954,7 @@ onBeforeUnmount(() => game?.dispose())
         :class="`tier-${c.size}`"
       >
         <span class="cf-badge">{{ ['', '小鱼', '中鱼', '大鱼', '巨物'][c.size] || '海货' }}</span>
-        捕获 <b>{{ c.name }}</b>
+        捕获 <b>{{ c.name }}</b><span v-if="c.count > 1">共 {{ c.count }} 条</span>
         <span class="cf-gold">+{{ c.gold }}</span>
       </div>
     </transition-group>
@@ -958,7 +1040,7 @@ onBeforeUnmount(() => game?.dispose())
                 :disabled="state.gold < toolNext.cost || !nearShopTip"
                 @click="buyUpgrade"
               >
-                {{ nearShopTip ? `升级 ${toolNext.cost} 金币` : '需靠近商店购买' }}
+                {{ upgradeGap ? `${toolNext.cost} 金币 · 还差 ${upgradeGap}` : nearShopTip ? `升级 ${toolNext.cost} 金币` : `${toolNext.cost} 金币 · 靠近商店购买` }}
               </button>
             </div>
             <div v-else class="next-card max-card">
@@ -982,14 +1064,38 @@ onBeforeUnmount(() => game?.dispose())
       </div>
     </transition>
 
+    </div>
     <!-- ==================== 暂停 ==================== -->
     <transition name="fade">
-      <div v-if="phase === 'paused'" class="overlay pause-screen">
+      <div v-if="phase === 'paused'" class="overlay pause-screen" role="dialog" aria-modal="true" aria-labelledby="pause-title">
         <div class="card">
-          <h2>游戏暂停</h2>
-          <button class="btn-primary" @click="togglePause">继续游戏</button>
-          <button class="btn-secondary" @click="backToMenu">返回开始界面</button>
-          <button class="btn-secondary" @click="restart">重新开始</button>
+          <h2 id="pause-title">{{ confirmRestart ? '重新开始？' : '游戏暂停' }}</h2>
+          <template v-if="confirmRestart">
+            <p>将清空本局 {{ state.gold }} 金币、渔具升级、胶囊碎片和王国任务进度。此操作无法撤销。</p>
+            <button class="btn-primary" @click="confirmRestart = false">取消</button>
+            <button class="btn-secondary reset-action" @click="restart">清空本局并重开</button>
+          </template>
+          <template v-else>
+            <div class="quality-picker" role="group" aria-label="画质">
+              <span>画质</span>
+              <button v-for="(label, mode) in qualityOptions" :key="mode" :aria-pressed="quality === mode" @click="changeQuality(mode)">{{ label }}</button>
+            </div>
+            <label class="sound-setting">音量 <input type="range" min="0" max="100" v-model.number="volume"> {{ volume }}%</label>
+            <label class="shake-setting"><input type="checkbox" v-model="shakeEnabled"> 画面震动</label>
+            <p v-if="mermaidRealm">WASD 移动 · Shift 加速 · Tab 潜水<br>Q 上浮 · E 下潜 · 按住空格拾取，单按开门</p>
+            <p v-else>WASD 移动 · Shift 加速 · 右键转视角<br>空格捕鱼 · 1–6 换渔具 · Z 投饵<br>上岛后按 Tab 切视角，靠近渔具摊时打开商店</p>
+            <details class="model-credits">
+              <summary>模型来源与鱼类原型</summary>
+              <p>海滩道具、椰树、螃蟹、木船、小丑鱼、海龟与大白鲨来自 Grab3D（CC0）。海滨商店、别墅与彩色珊瑚使用本项目自制模型。</p>
+              <p>以下鱼模由 <a href="https://animundo.app/" target="_blank" rel="noopener noreferrer">Animundo</a> 提供，依照 <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a> 使用。保留游泳动作，调整尺寸，部分改色和斑纹。</p>
+              <div v-for="[original, names] in Object.entries({blue_tang:'蓝唐鱼、紫罗兰鱼', butterflyfish:'蝴蝶鱼、神仙鱼', parrotfish:'鹦嘴鱼', yellowfin_tuna:'金枪鱼', bream:'黄雀鲷、黄金鱼王', vendace:'青纹灯鱼', atlantic_salmon:'粉斑鱼', roach:'锦鲤', yellowtail_fusilier:'彩虹鱼', giant_trevally:'蓝纹鲷', perch:'石斑鱼'})" :key="original">
+                {{ names }} · <a :href="`https://animundo.app/en-us/animals/${original}`" target="_blank" rel="noopener noreferrer">{{ original.replaceAll('_', ' ') }}</a>
+              </div>
+            </details>
+            <button class="btn-primary" @click="togglePause">继续游戏</button>
+            <button class="btn-secondary" @click="backToMenu">返回主页，保留本局</button>
+            <button class="btn-secondary reset-action" @click="confirmRestart = true">重新开始</button>
+          </template>
         </div>
       </div>
     </transition>
@@ -2005,8 +2111,40 @@ onBeforeUnmount(() => game?.dispose())
 }
 
 /* ---------- 暂停 ---------- */
+.gameplay[inert] :deep(*) { animation-play-state: paused !important; }
+.gameplay[hidden] { display: none; }
+.hud-right { margin-top: 66px; max-width: min(360px, 48vw); }
+.op-hint strong { display: block; color: #ffe0a0; font-size: 14px; line-height: 1.7; }
+.op-hint span { line-height: 1.6; }
+.pause-screen { z-index: 120; background: rgba(2, 15, 34, .64); }
 .pause-screen .card {
-  padding: 30px 40px;
+  box-sizing: border-box;
+  width: min(410px, 94vw);
+  max-height: 92vh;
+  overflow: auto;
+  padding: clamp(16px, 4vw, 32px);
+}
+.pause-screen p { font-size: 14px; line-height: 1.85; color: #c1dff2; margin: 18px 0; }
+.model-credits { text-align: left; font-size: 13px; line-height: 1.7; margin-bottom: 12px; color: #d7ebf2; }
+.model-credits summary { cursor: pointer; }
+.model-credits a { color: #8ee8da; }
+.pause-screen .btn-primary { width: 100%; }
+.pause-screen .reset-action { color: #ffc4ac; }
+.quality-picker { display: flex; gap: 6px; align-items: center; font-size: 14px; }
+.quality-picker span { margin-right: 8px; }
+.sound-setting, .shake-setting { display: flex; align-items: center; gap: 10px; margin-top: 15px; font-size: 14px; accent-color: #9eeae5; }
+.sound-setting input { flex: 1; min-width: 60px; }
+.shake-setting input { margin: 0; width: 17px; height: 17px; }
+.quality-picker button {
+  flex: 1; padding: 9px 4px; border-radius: 10px; cursor: pointer;
+  border: 1px solid #5584aa; background: #12385b; color: #deefff;
+}
+.quality-picker button[aria-pressed=true] { background: #9eeae5; border-color: #9eeae5; color: #083a48; font-weight: 700; }
+.pause-screen button:focus-visible { outline: 3px solid #ffd087; outline-offset: 2px; }
+@media (max-width: 720px) {
+  .op-hint span { display: none; }
+  .hud-right { max-width: 40vw; }
+  .op-hint strong { font-size: 12px; }
 }
 .pause-screen h2 {
   margin: 0 0 20px;

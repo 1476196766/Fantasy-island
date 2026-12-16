@@ -1,6 +1,7 @@
 <script setup>
 import bgUrl from '../assets/menu-bg.jpg'
 
+defineProps({ resume: Boolean })
 defineEmits(['start'])
 </script>
 
@@ -29,7 +30,7 @@ defineEmits(['start'])
       <p class="title-sub">扬 帆 出 海 · 捕 鱼 为 生 · 探 寻 深 海 的 秘 密</p>
       <button class="btn-start" @click="$emit('start')">
         <span class="btn-glow" aria-hidden="true"></span>
-        <span class="btn-txt">开始冒险</span>
+        <span class="btn-txt">{{ resume ? '继续冒险' : '开始冒险' }}</span>
       </button>
       <p class="start-tip">WASD 航行 · 空格捕鱼 · 升级渔具可解锁神秘海域</p>
     </div>
