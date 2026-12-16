@@ -1,0 +1,72 @@
+name: 构建与部署
+
+# 每次推送 main 自动构建并发布到 GitHub Pages。
+# 只做两件事：验证代码能编译成功、产出一个可访问的预览站。
+# 注意：VibeHub（gamesvibe.app）的正式发布仍需本地手动执行，
+# 因为那一步依赖本机的登录态，GitHub 的服务器上没有这个身份。
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: 构建
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      # 不用 npm ci：package-lock.json 是在 Windows 上生成的，
+      # 里面没有 linux 平台的 rollup / esbuild 可选包，
+      # 严格模式会报 "Cannot find module @rollup/rollup-linux-x64-gnu"。
+      - name: 安装依赖
+        run: npm install --no-audit --no-fund
+
+      - name: 构建
+        run: npm run build
+
+      - name: 校验产物完整
+        run: |
+          echo "=== dist 体积 ==="
+          du -sh dist
+          test -f dist/index.html || { echo "构建产物缺少 index.html"; exit 1; }
+          test -f dist/media/cover.png || { echo "构建产物缺少封面图"; exit 1; }
+          test -d dist/models || { echo "构建产物缺少模型目录"; exit 1; }
+          echo "产物完整"
+
+      - name: 配置 Pages
+        uses: actions/configure-pages@v5
+
+      - name: 打包站点
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    name: 发布
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: 部署到 Pages
+        id: deploy
+        uses: actions/deploy-pages@v4
