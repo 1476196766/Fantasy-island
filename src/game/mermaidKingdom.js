@@ -16,17 +16,25 @@
  * ============================================================
  */
 import * as THREE from 'three'
+import { reef, shellRoof } from './reef.js'
+import { KingdomSolids } from './kingdomSolids.js'
 import { KINGDOM, KEY, JEWELS, JEWEL_COUNT } from './kingdomConfig.js'
-import { createMermaid, measureHero } from './mermaid.js'
+import { createMermaid } from './mermaid.js'
 import { createDiver } from './diver.js'
+import { createAnimeGirl } from './character.js'
 import { clone as skeletonClone } from 'three/addons/utils/SkeletonUtils.js'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
-import { rand, randInt, clamp, smoothLerp } from './utils.js'
+import { rand, randInt, clamp } from './utils.js'
 import { patchKingdomMaterial, patchJewelMaterial, updateKingdomShaders } from './kingdomShaders.js'
 
 const SEABED_Y = KINGDOM.seabedY
 const ISLAND_TOP = KINGDOM.island.top   // 岛顶高度：出生点就站在这上面
-const GROUND_Y = ISLAND_TOP + 0.02      // 站立高度：比岛顶再抬 2cm，鞋底不会和沙子打架
+const SAND_SCALE = 0.135
+function sandHeight({ x, z }) {
+  const island = KINGDOM.island
+  const h = Math.sqrt(Math.max(0, island.r ** 2 - (x - island.x) ** 2 - (z - island.z) ** 2))
+  return ISLAND_TOP + (h - island.r) * SAND_SCALE
+}
 const PLAYER_H = 1.35                   // 人鱼在世界里的身高（米）
 const P_Y_OFF = PLAYER_H * 0.5          // 玩家坐标记在身体中心，模型原点在脚底
 const TARGET = new THREE.Vector3(KINGDOM.cage.x, KINGDOM.cage.y, KINGDOM.cage.z)
@@ -221,8 +229,9 @@ export class MermaidKingdom {
     this.buildPalace()
     this.buildPrincessRoom()
     this.buildTreasureFloor()
-    this.buildJewels()
     this.buildDecor()
+    this.solids = new KingdomSolids(this)
+    this.buildJewels()
     this.buildBubbles()
     this.buildGuide()
     this.buildPlayer()
@@ -278,6 +287,8 @@ export class MermaidKingdom {
     const warm = new THREE.DirectionalLight(0xffd9a8, 1.10)
     warm.position.set(-60, 40, -140)
     s.add(warm)
+    this.waterLights = { hemi, sun, warm }
+    this.fogPalette = [0x9dd8f2, 0x167ba0, 0x093466].map(hex => new THREE.Color(hex))
   }
 
   buildSky() {
@@ -398,12 +409,29 @@ export class MermaidKingdom {
     const isl = KINGDOM.island
     const g = new THREE.Group()
     // 沙丘本体：一段很扁的球缺
-    const sandGeo = new THREE.SphereGeometry(isl.r, 40, 18, 0, Math.PI * 2, 0, Math.PI * 0.5)
+    const sandGeo = new THREE.SphereGeometry(isl.r, 96, 36, 0, Math.PI * 2, 0, Math.PI * 0.5)
     const sandMat = patchKingdomMaterial(new THREE.MeshStandardMaterial({ color: 0xf2d9a8, roughness: 0.95, metalness: 0 }), 'sand')
     const sand = new THREE.Mesh(sandGeo, sandMat)
-    sand.scale.set(1, 0.135, 1)          // 很扁：低矮的海岸沙丘，不是馒头山
-    sand.position.y = ISLAND_TOP - isl.r * 0.135
+    sand.scale.set(1, SAND_SCALE, 1)
+    sand.position.y = ISLAND_TOP - isl.r * SAND_SCALE
     g.add(sand)
+    // 软阴影沿沙面法线倾斜，单次绘制，不依赖阴影贴图。
+    const disk = new THREE.CircleGeometry(0.58, 48)
+    // 球面切平面在边缘会高出沙面，让外围略微贴近弧面。
+    const diskPos = disk.attributes.position
+    for (let i = 1; i < diskPos.count; i++) {
+      const radiusSq = diskPos.getX(i) ** 2 + diskPos.getY(i) ** 2
+      diskPos.setZ(i, -radiusSq * SAND_SCALE / (2 * isl.r))
+    }
+    const colors = [1, 1, 1, 0.34]
+    for (let i = 1; i < disk.attributes.position.count; i++) colors.push(1, 1, 1, 0)
+    disk.setAttribute('color', new THREE.Float32BufferAttribute(colors, 4))
+    this.footShadow = new THREE.Mesh(disk, new THREE.MeshBasicMaterial({
+      color: 0x462e26, vertexColors: true, transparent: true, depthWrite: false
+    }))
+    this.shadowNormal = new THREE.Vector3()
+    this.shadowAxis = new THREE.Vector3(0, 0, 1)
+    g.add(this.footShadow)
 
     // 湿沙环：靠近水线压暗一点
     const wet = new THREE.Mesh(
@@ -433,7 +461,23 @@ export class MermaidKingdom {
       rock.scale.y = rand(0.6, 1.1)
       g.add(rock)
     }
-    // 两棵椰子树（简版：干 + 叶）
+    // 共享带叶脊的弯曲叶片，边缘有细小裂隙。
+    const frond = new THREE.PlaneGeometry(1, 1, 2, 24)
+    const fp = frond.attributes.position
+    const greens = []
+    for (let j = 0; j < fp.count; j++) {
+      const t = 0.5 - fp.getY(j), x = fp.getX(j)
+      const cut = Math.round(t * 24) % 3 === 1 ? 0.70 : 1
+      const w = Math.sin(Math.PI * t) * cut
+      fp.setXYZ(j, x * w, 0.8 * Math.sin(t * 3.5) - t * t * 0.57 - Math.abs(x) * w * 0.42, t * 3.25)
+      greens.push(0.07 + t * 0.35, 0.31 + t * 0.49, 0.14 - t * 0.075)
+    }
+    frond.setAttribute('color', new THREE.Float32BufferAttribute(greens, 3))
+    frond.computeVertexNormals()
+    const leafMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.69, side: THREE.DoubleSide })
+    this.fronds = []
+    const coconut = new THREE.SphereGeometry(0.19, 9, 7)
+    const husk = new THREE.MeshStandardMaterial({ color: 0x958638, roughness: 0.82 })
     for (let i = 0; i < 2; i++) {
       const a = 1.2 + i * 2.4
       const x = Math.cos(a) * isl.r * 0.45
@@ -445,14 +489,22 @@ export class MermaidKingdom {
       trunk.position.set(x, 2.7, z)
       trunk.rotation.z = rand(-0.1, 0.1)
       g.add(trunk)
-      const leafMat = new THREE.MeshStandardMaterial({ color: 0x2fa86a, roughness: 0.8, side: THREE.DoubleSide })
-      for (let k = 0; k < 6; k++) {
-        const leaf = new THREE.Mesh(new THREE.ConeGeometry(0.42, 3.0, 4), leafMat)
-        leaf.position.set(x, 5.3, z)
-        leaf.rotation.set(0, (k / 6) * Math.PI * 2, 0)
-        leaf.rotateX(1.15)
-        leaf.scale.z = 0.22
-        g.add(leaf)
+      const crown = new THREE.Group()
+      crown.position.set(x - 2.7 * Math.sin(trunk.rotation.z), 2.7 + 2.7 * Math.cos(trunk.rotation.z), z)
+      g.add(crown)
+      for (let k = 0; k < 10; k++) {
+        const leaf = new THREE.Mesh(frond, leafMat)
+        leaf.rotation.set(0, k * 2.4 + i, 0, 'YXZ')
+        leaf.scale.setScalar(1 - k * 0.035)
+        leaf.userData.pitch = 0.32 - 0.068 * k
+        this.fronds.push(leaf)
+        crown.add(leaf)
+      }
+      for (let j = 0; j < 3; j++) {
+        const fruit = new THREE.Mesh(coconut, husk)
+        fruit.position.set(0.26 * Math.sin(j * 2.1), -0.23, 0.26 * Math.cos(j * 2.1))
+        fruit.scale.y = 1.28
+        crown.add(fruit)
       }
     }
 
@@ -872,7 +924,7 @@ export class MermaidKingdom {
     /* ---- 穹顶 + 八条金肋 ---- */
     const domeY = y0 + WALL_H + 1.72
     const dome = new THREE.Mesh(
-      new THREE.SphereGeometry(R * 0.99, 34, 18, 0, Math.PI * 2, 0, Math.PI * 0.5), pal.dome)
+      shellRoof(R*.99,8), pal.dome)
     dome.position.y = domeY
     dome.scale.y = 1.02
     g.add(dome)
@@ -928,7 +980,7 @@ export class MermaidKingdom {
     for (let i = 0; i < 3; i++) {
       const a = rand(0, Math.PI * 2)
       const rr = (R + 0.1) * rand(0.45, 0.8)
-      put(g, new THREE.ConeGeometry(rand(0.35, 0.6), rand(2.0, 4.2), 5),
+      put(g, reef('antler',2.4),
         i % 2 ? this.mats.coral2 : this.mats.coral,
         Math.cos(a) * rr, domeY + 1.6, Math.sin(a) * rr, rand(-0.3, 0.3), 0, rand(-0.3, 0.3))
     }
@@ -937,7 +989,7 @@ export class MermaidKingdom {
     for (let i = 0; i < 6; i++) {
       const a = rand(0, Math.PI * 2)
       const r = R * rand(1.4, 1.75)
-      put(g, new THREE.ConeGeometry(0.5, rand(2.2, 4.0), 6), i % 2 ? this.mats.coral : this.mats.coral2,
+      put(g, reef('fan',1.85), i % 2 ? this.mats.coral : this.mats.coral2,
         Math.cos(a) * r, 1.8, Math.sin(a) * r, rand(-0.2, 0.2), 0, rand(-0.2, 0.2))
     }
 
@@ -1071,7 +1123,7 @@ export class MermaidKingdom {
     const domeY = TOP + 2.7
     const domeR = R - 3.0
     const dome = new THREE.Mesh(
-      new THREE.SphereGeometry(domeR, 40, 22, 0, Math.PI * 2, 0, Math.PI * 0.5), this.mats.pearlWarm)
+      shellRoof(domeR,16), this.mats.pearlLilac)
     dome.position.y = domeY
     dome.scale.y = 1.0
     g.add(dome)
@@ -1113,7 +1165,8 @@ export class MermaidKingdom {
       const r = rand(20, 29)
       const cx = Math.cos(a) * r
       const cz = Math.sin(a) * r
-      put(g, new THREE.ConeGeometry(0.7, rand(2.4, 5.2), 6), i % 3 ? this.mats.coral : this.mats.violet,
+      if (cz > 0 && Math.abs(cx)<6) continue
+      put(g, reef('fan',2.3), i % 3 ? this.mats.coral : this.mats.violet,
         cx, 1.0, cz, rand(-0.25, 0.25), 0, rand(-0.25, 0.25))
     }
 
@@ -1174,7 +1227,7 @@ export class MermaidKingdom {
       transparent: true, opacity: 0.30, side: THREE.DoubleSide, depthWrite: false,
     })
     patchKingdomMaterial(panelMat, 'glass')
-    const wallAngles = [1, 2, 3, 4, 5, 6]
+    const wallAngles = [0, 2, 3, 4, 5, 6, 7] // 1 对应 +Z 的双扇门
     for (const idx of wallAngles) {
       const a0 = (idx / 8) * Math.PI * 2 + Math.PI / 8
       const a1 = ((idx + 1) / 8) * Math.PI * 2 + Math.PI / 8
@@ -1304,7 +1357,8 @@ export class MermaidKingdom {
     for (let i = 0; i < 10; i++) {
       const a = rand(0, Math.PI * 2)
       const r = rand(R + 1.6, R + 3.4)
-      put(g, new THREE.ConeGeometry(rand(0.22, 0.38), rand(1.2, 2.8), 6),
+      if (Math.sin(a) > 0 && Math.abs(Math.cos(a)*r)<2.8) continue
+      put(g, reef('antler',1.18),
         i % 3 ? this.mats.coral : this.mats.coral2,
         Math.cos(a) * r, 0.2, Math.sin(a) * r, rand(-0.2, 0.2), 0, rand(-0.2, 0.2))
     }
@@ -1313,7 +1367,11 @@ export class MermaidKingdom {
     this.cage = g
 
     // 公主：同款人鱼，金色尾巴 + 王冠，站在屋里
-    const princess = createMermaid(this.heroRoot, { height: PLAYER_H })
+    this.buildPrincess(g, S, y0)
+  }
+
+  buildPrincess(g, S, y0) {
+    const princess = createMermaid(this.heroRoot || createAnimeGirl().group, { height: PLAYER_H })
     princess.uniforms.uTop.value.set('#ffe7b0')
     princess.uniforms.uTip.value.set('#ffc04d')
     princess.uniforms.uGlow.value.set('#fff0bf')
@@ -1498,7 +1556,8 @@ export class MermaidKingdom {
           x = KINGDOM.city.x + Math.cos(a) * r
           z = KINGDOM.city.z + Math.sin(a) * r * 0.9
         }
-        const y = bedHeight(x, z) + 0.55
+        const ground = bedHeight(x,z)
+        const y = Math.max(ground, 3-this.solids.distance(new THREE.Vector3(x,3,z), new THREE.Vector3(0,-1,0),3-ground))+.68
         const rotY = rand(0, Math.PI * 2)
         const sc = j.size * rand(0.8, 1.25)
         dummy.position.set(x, y, z)
@@ -1522,7 +1581,7 @@ export class MermaidKingdom {
   // ---------------- 装饰：珊瑚 / 海草 / 贝壳 ----------------
   buildDecor() {
     const g = new THREE.Group()
-    const coralMats = [this.mats.coral, this.mats.coral2, this.mats.violet]
+    const coralMats = [0xff527b,0xff8840,0xffcf45,0x55efba,0x49d5ff,0xa07aff,0xff7cda].map(color => patchKingdomMaterial(new THREE.MeshStandardMaterial({color,emissive:color,emissiveIntensity:.23,side:THREE.DoubleSide}), 'coral'))
     /* 海草、贝壳的材质提到循环外：原来是每丛海草就 new 一个材质，
        三百丛就是三百个独立材质，既浪费也挡住了后面的几何合并 */
     const kelpA = patchKingdomMaterial(new THREE.MeshStandardMaterial({ color: 0x2f9c74, roughness: 0.75 }), 'coral')
@@ -1551,35 +1610,18 @@ export class MermaidKingdom {
       const x = KINGDOM.city.x + Math.cos(a) * r
       const z = KINGDOM.city.z + Math.sin(a) * r * 0.92
       const y = bedHeight(x, z)
+      if (Math.abs(x-KINGDOM.palace.x)<4 && Math.abs(z-KINGDOM.palace.z)<23) continue
       const kind = i % 5
 
       if (kind === 0) {
-        // 珊瑚枝：几根锥体簇在一起
-        const grp = new THREE.Group()
-        const branches = randInt(4, 7)
-        for (let k = 0; k < branches; k++) {
-          const h = rand(1.2, 4.8)
-          const c = new THREE.Mesh(new THREE.ConeGeometry(rand(0.16, 0.36), h, 5), coralMats[i % 3])
-          c.position.set(rand(-0.7, 0.7), h / 2, rand(-0.7, 0.7))
-          c.rotation.set(rand(-0.35, 0.35), rand(0, 3), rand(-0.35, 0.35))
-          grp.add(c)
-        }
-        grp.position.set(x, y, z)
-        g.add(grp)
+        const id = ['antler','fan','plate','sponge'][i % 4]
+        const h = rand(1.6, 4.1)
+        put(g, reef(id), coralMats[i % 7], x, y-.09, z, 0, a, 0, h, h, h)
       } else if (kind === 1) {
-        // 海草：一丛 3~6 根，高矮错开，才有「随水摆」的层次
-        const cnt = randInt(3, 6)
-        for (let k = 0; k < cnt; k++) {
-          const h = rand(2.4, 8.5)
-          const c = new THREE.Mesh(
-            new THREE.ConeGeometry(rand(0.10, 0.24), h, 4),
-            k % 2 ? kelpA : kelpB
-          )
-          c.position.set(x + rand(-0.9, 0.9), y + h / 2, z + rand(-0.9, 0.9))
-          c.rotation.z = rand(-0.32, 0.32)
-          c.rotation.x = rand(-0.32, 0.32)
-          g.add(c)
-        }
+        const h = rand(2.6, 6.4)
+        const mat = i%2 ? kelpA : kelpB
+        mat.side = THREE.DoubleSide
+        put(g, reef(i%2 ? 'grass':'kelp'), mat, x, y-.1, z, 0, a, 0, h*.61, h, h*.61)
       } else if (kind === 2) {
         // 扇贝：半圆薄片
         const s = new THREE.Mesh(
@@ -1707,9 +1749,36 @@ export class MermaidKingdom {
     this.scene.add(beam)
   }
 
+  attachHero(hero) {
+    if (this.heroRoot || !hero?.root) return
+    const oldHuman = this.human
+    const oldDiver = this.player
+    this.heroRoot = hero.root
+    this.heroAnim = hero
+    this.buildPlayer()
+    const oldPrincess = this.princess.root
+    this.buildPrincess(this.cage, this.cage.scale.x, this.princessHome.y)
+    for (const [current, previous] of [[this.human, oldHuman], [this.player, oldDiver], [this.princess.root, oldPrincess]]) {
+      current.visible = previous.visible
+      current.position.copy(previous.position)
+      current.quaternion.copy(previous.quaternion)
+      current.scale.copy(previous.scale)
+      previous.removeFromParent()
+    }
+    const materials = new Set(), geometries = new Set()
+    for (const root of [oldHuman, oldDiver, oldPrincess]) root.traverse(o => {
+      if (o.geometry) geometries.add(o.geometry)
+      if (o.material) for (const m of [].concat(o.material)) materials.add(m)
+    })
+    geometries.forEach(g => g.dispose())
+    materials.delete(this.mats.gold) // 王冠与宫殿共用金色材质
+    materials.forEach(m => m.dispose())
+  }
+
   buildPlayer() {
-    // 拿到潜水技能之后是「潜水员」：面罩 + 氧气瓶 + 脚蹼，不再是鱼尾
-    this.diver = createDiver(this.heroRoot, { height: PLAYER_H })
+    // 下载尚未完成时，两种形态共用一个独立的简化角色。
+    const source = this.heroRoot || createAnimeGirl().group
+    this.diver = createDiver(source, { height: PLAYER_H })
     this.player = this.diver.root
     this.player.position.set(this.pos.x, this.pos.y - P_Y_OFF, this.pos.z)
     this.player.rotation.y = this.yaw + Math.PI   // 模型正面是 -Z，见 update() 里的说明
@@ -1717,13 +1786,14 @@ export class MermaidKingdom {
     this.scene.add(this.player)
 
     // 站在岛上时用「人形」：克隆主角，脚底精确贴住岛顶
-    if (this.heroRoot) {
-      const human = skeletonClone(this.heroRoot)
+    if (source) {
+      const human = skeletonClone(source)
       human.visible = true
       human.position.set(0, 0, 0)
       human.rotation.set(0, 0, 0)
-      const m = measureHero(human)
-      const hs = PLAYER_H / Math.max(0.001, m.height)
+      human.updateMatrixWorld(true)
+      const bounds = new THREE.Box3().setFromObject(human, true)
+      const hs = PLAYER_H / Math.max(0.001, bounds.max.y - bounds.min.y)
       human.scale.multiplyScalar(hs)
 
       /* 关键：不要用 measureHero 的 footY 直接下移。
@@ -1740,7 +1810,7 @@ export class MermaidKingdom {
         // 顺手记下实际身高，镜头取景要用
         this.humanHeight = box.max.y - box.min.y
       }
-      wrap.position.set(this.pos.x, GROUND_Y, this.pos.z)
+      wrap.position.set(this.pos.x, sandHeight(this.pos) + 0.005, this.pos.z)
       wrap.rotation.y = this.yaw
       this.scene.add(wrap)
       this.human = wrap
@@ -1755,8 +1825,8 @@ export class MermaidKingdom {
    * 这里拿不到，下一帧会再试一次，不影响玩法。
    */
   bindHumanAnim() {
-    if (this.humanAction || !this.human) return false
-    const heroAnim = (typeof window !== 'undefined') ? window.__hero : null
+    if (this.humanAction || !this.human || !this.heroRoot) return false
+    const heroAnim = this.heroAnim || (typeof window !== 'undefined' ? window.__hero : null)
     const clip = heroAnim?.clip
     if (!clip) return false
     const body = this.human.children[0]
@@ -1815,11 +1885,37 @@ export class MermaidKingdom {
   }
 
   buildFish() {
-    // 简化鱼群：几组 instanced 小鱼，绕城缓慢巡游
-    const geo = new THREE.SphereGeometry(0.5, 10, 8)
-    geo.scale(0.22, 0.34, 0.9)
+    // 鱼头朝 +Z，鳍、眼和身体合并，整群共享一份几何体。
+    const parts = []
+    function addPart(geo, tint) {
+      const p = geo.attributes.position
+      const rgb = new THREE.Float32BufferAttribute(new Float32Array(p.count * 3), 3)
+      for (let i = 0; i < p.count; i++) {
+        const y = p.getY(i)
+        const shade = THREE.MathUtils.smoothstep(y, -0.14, 0.15)
+        const color = tint || [0.96 - 0.66 * shade, 1 - 0.39 * shade, 1 - 0.12 * shade]
+        rgb.setXYZ(i, ...color)
+      }
+      geo.setAttribute('color', rgb)
+      parts.push(geo)
+    }
+    const body = new THREE.SphereGeometry(1, 12, 8).scale(0.115, 0.175, 0.43)
+    const p = body.attributes.position
+    for (let i = 0; i < p.count; i++) {
+      const taper = 1 + 0.78 * p.getZ(i)
+      p.setXY(i, p.getX(i) * taper, p.getY(i) * taper)
+    }
+    body.computeVertexNormals()
+    addPart(body)
+    const fin = [1, 0.64, 0.24]
+    addPart(new THREE.SphereGeometry(1, 6, 4).scale(0.018, 0.073, 0.16).rotateX(0.28).translate(0, 0.166, -0.065), fin)
+    for (const side of [-1, 1]) {
+      addPart(new THREE.SphereGeometry(1, 6, 4).scale(0.021, 0.047, 0.144).rotateX(side * 0.64).translate(0, side * 0.071, -0.475), fin)
+      addPart(new THREE.SphereGeometry(0.032, 6, 4).translate(side * 0.1, 0.04, 0.254), [0.006, 0.014, 0.025])
+    }
+    const geo = mergeGeometries(parts)
     const mat = patchKingdomMaterial(
-      new THREE.MeshStandardMaterial({ color: 0x9fe8ff, emissive: 0x1a6b8a, emissiveIntensity: 0.5, roughness: 0.38 }),
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.33, metalness: 0.14, emissive: 0x082d42, emissiveIntensity: 0.16 }),
       'fish'
     )
     const N = 230
@@ -1830,8 +1926,11 @@ export class MermaidKingdom {
     this.scene.add(this.schoolA)
     this.fishMesh = mesh
     this.fishData = []
-    const dummy = new THREE.Object3D()
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+    const palette = [0x91eaff, 0xffad87, 0xffdf85, 0x81eddc, 0xb1bcff].map(c => new THREE.Color(c))
+    const dummy = this.fishPose = new THREE.Object3D()
     for (let i = 0; i < N; i++) {
+      mesh.setColorAt(i, palette[i % palette.length])
       const a = rand(0, Math.PI * 2)
       const r = rand(12, 120)
       // 鱼贴着海床游：高度跟着地形走，台地附近鱼群自然抬高
@@ -1860,8 +1959,11 @@ export class MermaidKingdom {
       return
     }
     if (k === ' ') {
-      if (this.phase === 'collect' || this.phase === 'key') this.tryPickup()
-      else if (this.nearCage && this.hasKey && this.phase === 'key') this.startRescue()
+      if (this.nearCage && this.hasKey && this.phase === 'key') this.startRescue()
+      else if (this.phase === 'collect') {
+        this.tryPickup()
+        this.pickupDelay = 0.24
+      }
     }
   }
 
@@ -1896,13 +1998,10 @@ export class MermaidKingdom {
     if (this.dialogue.kind === 'intro') {
       this.phase = 'card'
       // 说完 → 屏幕中央亮起技能卡
-      setTimeout(() => {
-        this.cardVisible = true
-        this.hooks.onSkillCard?.(true)
-      }, 320)
+      this.cardDelay = 0.32
     } else if (this.dialogue.kind === 'quest') {
       this.phase = 'collect'
-      this.hooks.onHint?.('WASD 游动 · Q 上浮 · E 下沉 · 空格拾取')
+      this.hooks.onHint?.('WASD 游动 · Q 上浮 · E 下沉 · 按住空格连续拾取')
     }
   }
 
@@ -1910,6 +2009,10 @@ export class MermaidKingdom {
   dive() {
     if (this.phase !== 'ready') return
     this.phase = 'dive'
+    // 转至面向王城的外海起跳点，避免原地穿过岛体。
+    const isl = KINGDOM.island
+    this.pos.set(isl.x, .15, isl.z-isl.r-2)
+    this.camYaw=0; this.camPitch=.12; this.yaw=Math.PI
     this.transformT = 0.001
     this.hooks.onHint?.('')
     this.hooks.onDive?.()
@@ -1949,6 +2052,8 @@ export class MermaidKingdom {
     if (this.rescueT >= 0) return
     this.rescueT = 0
     this.phase = 'rescue'
+    this.guide.visible = this.beam.visible = false
+    this.hooks.onHint?.('')
     this.hooks.onRescueStart?.()
   }
 
@@ -1957,9 +2062,10 @@ export class MermaidKingdom {
   // ============================================================
   update(dt, t) {
     this.t = t
-    this.updateCameraFog(dt)
+    this.solids.refresh(this)
     this.updatePlayer(dt, t)
     this.updateCamera(dt)
+    this.updateCameraFog(dt)
     this.updateJewels(dt, t)
     this.updateAmbient(dt, t)
     this.updateStory(dt)
@@ -1974,9 +2080,14 @@ export class MermaidKingdom {
   updateCameraFog(dt) {
     const under = clamp((2.0 - this.camera.position.y) / 2.0, 0, 1)
     this.underK = under
-    const fogCol = new THREE.Color(0x9dd8f2).lerp(new THREE.Color(0x0c3f70), under)
-    this.scene.fog.color.copy(fogCol)
-    this.scene.fog.density = 0.0030 + under * 0.0046
+    const depth = THREE.MathUtils.smoothstep(-this.camera.position.y, 0, 36)
+    const [sky, lagoon, abyss] = this.fogPalette
+    const fogCol = this.scene.fog.color.copy(sky).lerp(lagoon, under).lerp(abyss, depth)
+    this.scene.fog.density = 0.003 + under * 0.0032 + depth * 0.0026
+    const { hemi, sun, warm } = this.waterLights
+    hemi.intensity = 1.15 + under * 0.13 - depth * 0.12
+    sun.intensity = 2 - under * 0.21 - depth * 0.45
+    warm.intensity = 1.1 - under * 0.34 - depth * 0.32
     this.scene.background.copy(fogCol)
     this.sea.visible = true
     // 光柱 / 气泡只在水下有意义
@@ -2005,8 +2116,7 @@ export class MermaidKingdom {
     const spd = sprint ? 6.4 : 3.4
     const px = this.pos.x
     const pz = this.pos.z
-    this.pos.x += move.x * spd * dt
-    this.pos.z += move.z * spd * dt
+    this.solids.move(this.pos, move.clone().multiplyScalar(spd), dt, true)
 
     // 别走进海里：卡在沙滩半径内
     const isl = KINGDOM.island
@@ -2042,10 +2152,11 @@ export class MermaidKingdom {
         this.walking = false
         this.running = false
       }
+      this.pos.y = sandHeight(this.pos)
       if (!this.humanAction) this.bindHumanAnim()
       this.updateHumanAnim(dt)
       if (this.human) {
-        this.human.position.set(this.pos.x, GROUND_Y, this.pos.z)
+        this.human.position.set(this.pos.x, sandHeight(this.pos) + 0.005, this.pos.z)
         this.human.rotation.y = this.yaw
         this.human.visible = true
       }
@@ -2054,18 +2165,20 @@ export class MermaidKingdom {
       return
     }
 
-    // 入水过渡：人形淡出 → 人鱼出现
+    // 两种形态共用脚底轨迹；过渡结束后 pos.y 表示潜水员身体中心。
     if (this.transformT > 0 && this.transformT < 1) {
       this.transformT = Math.min(1, this.transformT + dt / 1.1)
       const k = this.transformT
-      if (this.human) {
-        this.human.visible = k < 0.4
-        this.human.position.y = GROUND_Y + k * 1.2
-      }
-      P.visible = true
-      P.scale.setScalar(0.85 + 0.15 * k)
-      this.pos.y = smoothLerp(this.pos.y, -1.2, 3.0, dt)
-      P.position.set(this.pos.x, this.pos.y - P_Y_OFF, this.pos.z)
+      const sink = smoothstep(.16, 1, k)
+      const lift = .42 * Math.sin(Math.PI*k) * (1-sink)
+      this.pos.z = KINGDOM.island.z-KINGDOM.island.r-2-8*smoothstep(0,1,k)
+      const feet = THREE.MathUtils.lerp(.15, -3.2-P_Y_OFF, sink)+lift
+      this.human.visible = k < .33
+      this.human.position.set(this.pos.x,feet,this.pos.z)
+      P.visible = !this.human.visible
+      P.rotation.y = this.yaw + Math.PI
+      this.pos.y = feet + P_Y_OFF * smoothstep(0, 0.4, k)
+      P.position.set(this.pos.x, feet, this.pos.z)
       this.diver.update(dt, t, { moving: false })
       return
     }
@@ -2108,7 +2221,7 @@ export class MermaidKingdom {
       this.vel.multiplyScalar(Math.max(0, 1 - dt * 2.4))
     }
 
-    this.pos.addScaledVector(this.vel, dt)
+    this.solids.move(this.pos, this.vel, dt)
 
     // 边界：不出城太远、不穿海底、不飞出水面
     const dx = this.pos.x - KINGDOM.city.x
@@ -2132,13 +2245,15 @@ export class MermaidKingdom {
     // 房间门口判定
     const cw = this.cageWorld || { x: KINGDOM.cage.x, z: KINGDOM.cage.z }
     const d = Math.hypot(this.pos.x - cw.x, this.pos.z - cw.z)
-    this.nearCage = d < 7.5 && this.hasKey
-    if (this.nearCage && !this._cageHint) {
-      this._cageHint = true
-      this.hooks.onHint?.('按空格键用钥匙打开房门')
-    } else if (!this.nearCage && this._cageHint && d > 9) {
-      this._cageHint = false
-    }
+    const dy = this.pos.y - (cw.y ?? this.pos.y)
+    const seekingDoor = this.hasKey && this.phase === 'key'
+    this.nearCage = seekingDoor && d < 7.5 && Math.abs(dy) <= 5
+    const hint = !seekingDoor ? '' : this.nearCage ? '按空格键用钥匙打开房门'
+      : d < 12 && dy > 5 ? '房门在下方，按 E 下潜'
+      : d < 12 && dy < -5 ? '房门在上方，按 Q 上浮'
+      : '沿指引游到宫殿房门前，按空格开门'
+    if (hint && hint !== this._cageHint) this.hooks.onHint?.(hint)
+    this._cageHint = hint
   }
 
   updateCamera(dt) {
@@ -2149,10 +2264,10 @@ export class MermaidKingdom {
       cam.lookAt(...this.debugCam.look)
       return
     }
-    const target = this.pos.clone()
-    // 水上（站在岛上）时镜头抬高一点，把海平线带进画面
-    const above = this.pos.y > -0.5
-    const dist = this.camDist + (above ? 0.6 : 0)
+    const above = this.transformT === 0
+    const target = (this.player.visible ? this.player : this.human).position.clone()
+    target.y += P_Y_OFF
+    const dist = this.camDist + (above ? .6 : 0)
     const pitch = this.camPitch
 
     const back = new THREE.Vector3(
@@ -2160,13 +2275,30 @@ export class MermaidKingdom {
       Math.sin(pitch),
       Math.cos(this.camYaw) * Math.cos(pitch)
     )
-    const want = target.clone().addScaledVector(back, dist)
-    want.y += above ? 1.4 : 0.55
-    // 别钻进沙子里
-    const floor = bedHeight(want.x, want.z) + 1.2
-    if (want.y < floor) want.y = floor
-    cam.position.lerp(want, 1 - Math.exp(-7 * dt))
-    cam.lookAt(target.x, target.y + (above ? 1.0 : 0.15), target.z)
+    // 相机与身体同帧升降；接近水面时不让海面隔在镜头与角色中间。
+    const underWater = !above && target.y < 0
+    const dir = back.clone()
+    const aim = (d) => {
+      d.multiplyScalar(dist)
+      d.y = Math.max(bedHeight(target.x+d.x,target.z+d.z)+.42-target.y,d.y+(above?.84:.18))
+      if (underWater) d.y = Math.min(d.y,Math.max(0,-target.y-.45))
+      else d.y = Math.max(d.y, .28-target.y)
+      const reach=d.length();d.normalize()
+      return Math.min(reach,this.solids.distance(target,d,reach+.24)-.24)
+    }
+    let reach = aim(dir)
+    if (reach < 2.45) {
+      // 贴墙时向侧面或斜上方找能看到全身的机位。
+      for(const angle of [.64,-.64,1.35,-1.35,2.1,-2.1,Math.PI]){
+        const option=back.clone().applyAxisAngle(new THREE.Vector3(0,1,0),angle)
+        const free=aim(option)
+        if(free>reach){reach=free;dir.copy(option)}
+        if(reach>3.1)break
+      }
+    }
+    this.arm = Math.min(reach,(this.arm??reach)+dt*12)
+    cam.position.copy(target).addScaledVector(dir,Math.max(.22,this.arm))
+    cam.lookAt(target)
     // 视野随水下深度略微收紧
     const under = this.underK || 0
     const fov = 58 - under * 4
@@ -2175,7 +2307,8 @@ export class MermaidKingdom {
 
   updateJewels(dt, t) {
     // 找最近的可拾取珠宝（只在收集阶段）
-    if (this.phase !== 'collect' && this.phase !== 'key') {
+    if (this.phase !== 'collect') {
+      this.pickupDelay = 0
       if (this.nearestIdx >= 0) this.nearestIdx = -1
       return
     }
@@ -2190,6 +2323,7 @@ export class MermaidKingdom {
       const d2 = dx * dx + dy * dy + dz * dz
       if (d2 < bestD) { bestD = d2; best = i }
     }
+    this.pickupDelay = Math.max(0, (this.pickupDelay || 0) - dt)
     if (best !== this.nearestIdx) {
       // 上一个恢复原大小
       if (this.nearestIdx >= 0 && this.pickups[this.nearestIdx]) this.scaleJewel(this.nearestIdx, 1)
@@ -2198,6 +2332,10 @@ export class MermaidKingdom {
     } else if (best >= 0) {
       // 轻微上下浮动，提示「可以捡」
       this.scaleJewel(best, 1.45 + Math.sin(t * 6) * 0.12, Math.sin(t * 3) * 0.12)
+    }
+    if (best >= 0 && this.keys.has(' ') && !this.pickupDelay) {
+      this.tryPickup()
+      this.pickupDelay = 0.24
     }
   }
 
@@ -2214,6 +2352,20 @@ export class MermaidKingdom {
   }
 
   updateAmbient(dt, t) {
+    const shadow = this.footShadow
+    shadow.visible = this.human.visible && !this.transformT
+    if (shadow.visible) {
+      const { x, z, r } = KINGDOM.island
+      const dx = this.pos.x - x, dz = this.pos.z - z
+      const h = Math.sqrt(Math.max(0, r * r - dx * dx - dz * dz))
+      shadow.position.set(dx, sandHeight(this.pos) + 0.003, dz)
+      shadow.quaternion.setFromUnitVectors(this.shadowAxis,
+        this.shadowNormal.set(dx * SAND_SCALE, h, dz * SAND_SCALE).normalize())
+    }
+    const gust = 0.035 + 0.015 * Math.sin(t * 0.67)
+    for (const leaf of this.fronds) {
+      leaf.rotation.x = leaf.userData.pitch + gust * Math.sin(t * 1.8 + leaf.rotation.y + leaf.parent.position.x * 0.3)
+    }
     updateKingdomShaders(t)
     this.sky.visible = this.camera.position.y > -1.5
     this.sea.material.uniforms.uTime.value = t
@@ -2247,14 +2399,20 @@ export class MermaidKingdom {
 
     // 鱼群绕城巡游
     if (this.fishMesh) {
-      const dummy = new THREE.Object3D()
+      const dummy = this.fishPose
       for (let i = 0; i < this.fishData.length; i++) {
         const f = this.fishData[i]
         f.a += f.sp * dt * 0.35
         const x = this.schoolCenter.x + Math.cos(f.a) * f.r
         const z = this.schoolCenter.z + Math.sin(f.a) * f.r
-        dummy.position.set(x, f.y + Math.sin(t * 0.7 + f.ph) * 1.2, z)
-        dummy.rotation.y = -f.a + Math.PI / 2
+        const beat = t * 0.7 + f.ph
+        const floorY = bedHeight(x, z) + 1.5
+        dummy.position.set(x, Math.max(floorY, f.y + Math.sin(beat) * 1.2), z)
+        const gap = dummy.position.distanceTo(this.pos)
+        if (gap < 2.1) dummy.position.y += 2.3 * (1-smoothstep(.85,2.1,gap))
+        // 圆周切线 (-sin a, 0, cos a)，按垂直速度俯仰。
+        const pitch = -Math.atan2(0.84 * Math.cos(beat), f.r * f.sp * 0.35)
+        dummy.rotation.set(pitch, -f.a, 0.09 * Math.sin(beat), 'YXZ')
         dummy.scale.setScalar(0.9 + Math.sin(f.ph) * 0.2)
         dummy.updateMatrix()
         this.fishMesh.setMatrixAt(i, dummy.matrix)
@@ -2262,15 +2420,16 @@ export class MermaidKingdom {
       this.fishMesh.instanceMatrix.needsUpdate = true
     }
 
-    // 公主在屋里轻轻浮动
-    if (this.princess) {
+    // 救援期间由剧情单独驱动，避免同一帧更新两次。
+    if (this.princess && this.rescueT < 0 && !this.missionDone) {
       this.princess.update(dt, t, { moving: false })
-      this.princess.root.position.y = -1.8 + Math.sin(t * 1.1) * 0.18
+      this.princess.root.position.y = this.princessHome.y + 0.22 + Math.sin(t * 1.1) * 0.18
       this.princess.root.rotation.y = Math.PI * 0.85 + Math.sin(t * 0.6) * 0.16
     }
 
     // 指引箭头
-    if (this.guide && this.guide.visible) {
+    this.guide.visible = this.hasKey && this.phase === 'key'
+    if (this.guide.visible) {
       const cw2 = this.cageWorld || { x: KINGDOM.cage.x, z: KINGDOM.cage.z }
       const dir = new THREE.Vector3(cw2.x - this.pos.x, 0, cw2.z - this.pos.z)
       const d = dir.length()
@@ -2284,7 +2443,20 @@ export class MermaidKingdom {
   }
 
   updateStory(dt) {
+    if (this.phase === 'card' && !this.cardVisible) {
+      this.cardDelay -= dt
+      if (this.cardDelay <= 0) {
+        this.cardVisible = true
+        this.hooks.onSkillCard?.(true)
+      }
+    }
     if (this.phase === 'dive' && this.transformT >= 1) {
+      if (this.hasKey) {
+        this.phase = this.missionDone ? 'done' : 'key'
+        this.beam.visible = !this.missionDone
+        this.hooks.onHint?.(this.missionDone ? '' : '沿指引游到宫殿房门前，按空格开门')
+        return
+      }
       this.diveTimer += dt
       if (this.diveTimer > KINGDOM.diveLine) {
         this.phase = 'quest'
@@ -2292,14 +2464,14 @@ export class MermaidKingdom {
           ['人鱼王国的公主被掳走了，现在被关在海底宫殿旁的一间屋子里。',
             '希望你能帮忙救出她。',
             '拾取人鱼王国的贝壳、珍珠以及钻石等珠宝，会自动兑换为钥匙碎片。',
-            '按空格键就可以拾取，凑齐碎片就能换到打开房门的钥匙。'],
+            '游近珠宝，按住空格就能连续拾取。凑齐碎片就能换到打开房门的钥匙。'],
           'quest'
         )
       }
     }
 
     // 救出动画
-    if (this.rescueT >= 0) {
+    if (this.rescueT >= 0 && !this.missionDone) {
       this.rescueT += dt
       const k = clamp(this.rescueT / 2.2, 0, 1)
       // 两扇金门向外旋开
@@ -2316,7 +2488,8 @@ export class MermaidKingdom {
         const a = k * Math.PI * 1.2
         const home = this.princessHome || { x: 0, y: 1.1, z: 0 }
         // 半径按世界尺度给，再除回房间组的缩放
-        const r = (2.0 + k * 2.6) / S
+        const S = this.cage.scale.x
+        const r = 4.6 * smoothstep(0, 1, k) / S
         this.princess.root.position.set(
           home.x + Math.sin(a) * r,
           home.y + (k * 3.2) / S,
@@ -2372,10 +2545,11 @@ export class MermaidKingdom {
     this.camYaw = 0          // 0 = 朝向 -Z（面向城市）
     this.camPitch = 0.22
     this.camDist = 7.2
+    this.arm = undefined
     this.camera.position.set(this.pos.x, 2.6, this.pos.z + 8)
     if (this.human) {
       this.human.visible = true
-      this.human.position.set(this.pos.x, ISLAND_TOP, this.pos.z)
+      this.human.position.set(this.pos.x, sandHeight(this.pos) + 0.005, this.pos.z)
       this.human.rotation.y = this.yaw
     }
     if (this.player) {
@@ -2383,16 +2557,23 @@ export class MermaidKingdom {
       this.player.scale.setScalar(1)
       this.player.position.set(this.pos.x, this.pos.y - P_Y_OFF, this.pos.z)
     }
-    if (!keepProgress) {
+    // 中途离开救援时回到可开门状态，完成后保留打开的门。
+    if (!this.missionDone) {
       // 房门 / 公主 / 指引复位
-      if (this.door) this.door.rotation.y = 0
+      for (const d of this.roomDoors || []) d.hinge.rotation.y = 0
+      if (this.curtain) {
+        this.curtain.scale.x = 1
+        this.curtain.position.y = 0
+      }
       if (this.princess) {
-        this.princess.root.position.set(0, -1.8, 0)
+        this.princess.root.position.copy(this.princessHome)
         this.princess.root.rotation.y = Math.PI * 0.85
       }
       if (this.guide) this.guide.visible = false
       if (this.beam) this.beam.visible = false
 
+    }
+    if (!keepProgress) {
       // 珠宝全部复原
       const dummy = new THREE.Object3D()
       for (const it of this.pickups) {
