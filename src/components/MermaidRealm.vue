@@ -108,6 +108,14 @@ const pearls = [8, 22, 38, 50, 62, 78, 92]
 
     <!-- ==================== 操作提示 ==================== -->
     <transition name="sub">
+      <div v-if="!card" class="ctrl-hint">
+        <strong>WASD 游动 · Shift 加速</strong>
+        <span>按住鼠标中键转视角 · 滚轮缩放 · Q/E 升降</span>
+      </div>
+    </transition>
+
+    <!-- ==================== 任务提示 ==================== -->
+    <transition name="sub">
       <div v-if="hint && !card" class="hint">{{ hint }}</div>
     </transition>
 
@@ -339,6 +347,31 @@ const pearls = [8, 22, 38, 50, 62, 78, 92]
 .card-enter-from { opacity: 0; transform: translate(-50%, -54%) scale(0.72) rotate(-6deg); }
 .card-leave-active { transition: opacity .3s; }
 .card-leave-to { opacity: 0; }
+
+/* ---------------- 操作提示 ---------------- */
+.ctrl-hint {
+  position: absolute;
+  top: 22px;
+  left: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: min(560px, calc(100vw - 330px));
+  padding: 7px 14px;
+  border-radius: 14px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #cfe8fa;
+  background: rgba(8, 34, 64, 0.55);
+  border: 1px solid rgba(150, 226, 255, 0.22);
+  box-shadow: 0 4px 16px rgba(0, 20, 40, 0.35);
+  backdrop-filter: blur(4px);
+}
+.ctrl-hint strong { color: #ffe0a0; font-weight: 600; }
+.ctrl-hint span { color: #cfe8fa; }
+@media (max-width: 760px) {
+  .ctrl-hint { top: 12px; left: 12px; max-width: calc(100vw - 24px); font-size: 11px; }
+}
 
 /* ---------------- 提示 ---------------- */
 .hint {

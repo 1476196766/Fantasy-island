@@ -1082,7 +1082,7 @@ onBeforeUnmount(() => {
             </div>
             <label class="sound-setting">音量 <input type="range" min="0" max="100" v-model.number="volume"> {{ volume }}%</label>
             <label class="shake-setting"><input type="checkbox" v-model="shakeEnabled"> 画面震动</label>
-            <p v-if="mermaidRealm">WASD 移动 · Shift 加速 · 按住鼠标中键转视角 · Tab 潜水<br>Q 上浮 · E 下潜 · 按住空格拾取，单按开门</p>
+            <p v-if="mermaidRealm">WASD 游动 · Shift 加速 · 按住鼠标中键转视角 · 滚轮缩放 · Tab 潜水<br>Q 上浮 · E 下潜 · 按住空格拾取，单按开门</p>
             <p v-else>WASD 移动 · Shift 加速 · 按住鼠标中键转视角<br>空格捕鱼 · 1–6 换渔具 · Z 投饵<br>上岛后按 Tab 切视角，靠近渔具摊时打开商店</p>
             <details class="model-credits">
               <summary>模型来源与鱼类原型</summary>
