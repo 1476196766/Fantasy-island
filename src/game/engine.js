@@ -703,28 +703,37 @@ export class FishingGame {
       if (this.mermaidRealm && this.kingdom) this.kingdom.onKey(k, false)
     }
 
+    // 只有按住鼠标中键（滚轮键）才旋转视角，松开立即停止
+    this.endCamDrag = (e) => {
+      this.camDragging = false
+      try {
+        if (e && e.pointerId !== undefined && this.canvas.hasPointerCapture?.(e.pointerId)) {
+          this.canvas.releasePointerCapture(e.pointerId)
+        }
+      } catch { /* 忽略指针捕获释放失败 */ }
+    }
+    this.beginCamDrag = (e) => {
+      e.preventDefault()
+      this.camDragging = true
+      this.camLastX = e.clientX
+      this.camLastY = e.clientY
+      try { this.canvas.setPointerCapture?.(e.pointerId) } catch { /* 忽略指针捕获失败 */ }
+    }
     this.onPointerDown = (e) => {
       if (this.paused) return
-      // ---- 人鱼王国：左键推进对白 / 收技能卡，右键拖动看四周 ----
+      // ---- 人鱼王国：左键推进对白 / 收技能卡，按住中键拖动看四周 ----
       if (this.mermaidRealm && this.kingdom) {
         if (e.button === 0) { this.kingdom.advance(); return }
-        if (e.button === 2) {
-          this.camDragging = true
-          this.camLastX = e.clientX
-          this.camLastY = e.clientY
-        }
+        if (e.button === 1) this.beginCamDrag(e)
         return
       }
       if (this.controlLocked || !this.running) return
-      if (e.button === 2) {
-        this.camDragging = true
-        this.camLastX = e.clientX
-        this.camLastY = e.clientY
-        return
-      }
+      if (e.button === 1) this.beginCamDrag(e)
     }
     this.onPointerMove = (e) => {
       if (!this.camDragging) return
+      // 中键已松开（或丢失 pointerup）时立即停止：不按住就不旋转
+      if ((e.buttons & 4) === 0) { this.endCamDrag(e); return }
       const dx = e.clientX - this.camLastX
       const dy = e.clientY - this.camLastY
       this.camLastX = e.clientX
@@ -737,8 +746,12 @@ export class FishingGame {
       this.camPitch = clamp(this.camPitch + dy * 0.0045, -0.12, 1.15)
     }
     this.onPointerUp = (e) => {
-      if (e.button === 2) this.camDragging = false
+      if (e.button === 1) this.endCamDrag(e)
     }
+    this.onPointerCancel = () => { this.camDragging = false }
+    // 阻止浏览器中键自动滚动 / 粘贴，保证中键只用来转视角
+    this.onCanvasMouseDown = (e) => { if (e.button === 1) e.preventDefault() }
+    this.onCanvasAuxClick = (e) => { if (e.button === 1) e.preventDefault() }
     this.onWheel = (e) => {
       if (this.paused) return
       if (this.mermaidRealm && this.kingdom) {
@@ -770,8 +783,12 @@ export class FishingGame {
     window.addEventListener('keyup', this.onKeyUp)
     window.addEventListener('resize', this.onResize)
     window.addEventListener('pointerup', this.onPointerUp)
+    window.addEventListener('pointercancel', this.onPointerCancel)
+    window.addEventListener('blur', this.onPointerCancel)
     this.canvas.addEventListener('pointerdown', this.onPointerDown)
     this.canvas.addEventListener('pointermove', this.onPointerMove)
+    this.canvas.addEventListener('mousedown', this.onCanvasMouseDown)
+    this.canvas.addEventListener('auxclick', this.onCanvasAuxClick)
     this.canvas.addEventListener('wheel', this.onWheel, { passive: false })
     this.canvas.addEventListener('contextmenu', this.onContextMenu)
   }
@@ -1464,8 +1481,12 @@ export class FishingGame {
     window.removeEventListener('keyup', this.onKeyUp)
     window.removeEventListener('resize', this.onResize)
     window.removeEventListener('pointerup', this.onPointerUp)
+    window.removeEventListener('pointercancel', this.onPointerCancel)
+    window.removeEventListener('blur', this.onPointerCancel)
     this.canvas.removeEventListener('pointerdown', this.onPointerDown)
     this.canvas.removeEventListener('pointermove', this.onPointerMove)
+    this.canvas.removeEventListener('mousedown', this.onCanvasMouseDown)
+    this.canvas.removeEventListener('auxclick', this.onCanvasAuxClick)
     this.canvas.removeEventListener('wheel', this.onWheel)
     this.canvas.removeEventListener('contextmenu', this.onContextMenu)
     this.scene.traverse((o) => {

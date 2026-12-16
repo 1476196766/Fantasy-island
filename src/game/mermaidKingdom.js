@@ -2506,7 +2506,7 @@ export class MermaidKingdom {
     }
   }
 
-  /** 镜头拖动（右键） */
+  /** 镜头拖动（按住鼠标中键） */
   drag(dx, dy) {
     this.camYaw -= dx * 0.005
     this.camPitch = clamp(this.camPitch + dy * 0.004, -0.75, 1.15)
