@@ -6,6 +6,21 @@
  * ============================================================
  */
 let ctx = null
+let masterGain = null
+let volume = 1
+let paused = false
+
+function applyVolume() {
+  if (masterGain) masterGain.gain.setTargetAtTime(paused ? 0 : volume, ctx.currentTime, 0.02)
+}
+export function setGameVolume(level) {
+  volume = Math.max(0, Math.min(1, level))
+  applyVolume()
+}
+export function pauseAudio(value) {
+  paused = value
+  applyVolume()
+}
 let rainNode = null
 let rainGain = null
 let rainLevel = 0
@@ -15,6 +30,9 @@ function ac() {
     const AC = window.AudioContext || window.webkitAudioContext
     if (!AC) return null
     ctx = new AC()
+    masterGain = ctx.createGain()
+    masterGain.gain.value = paused ? 0 : volume
+    masterGain.connect(ctx.destination)
   }
   if (ctx.state === 'suspended') ctx.resume()
   return ctx
@@ -51,7 +69,7 @@ export function setRainLevel(v) {
     hp.frequency.value = 500
     rainGain = c.createGain()
     rainGain.gain.value = 0
-    rainNode.connect(bp).connect(hp).connect(rainGain).connect(c.destination)
+    rainNode.connect(bp).connect(hp).connect(rainGain).connect(masterGain)
     rainNode.start()
   }
   rainLevel = Math.max(0, Math.min(1, v))
@@ -87,7 +105,7 @@ export function thunder(dist = 0.5) {
   lp.frequency.value = 1400 - dist * 1000       // 越远越闷
   const g = c.createGain()
   g.gain.value = 0.5 * (1 - dist * 0.55)
-  src.connect(lp).connect(g).connect(c.destination)
+  src.connect(lp).connect(g).connect(masterGain)
   src.start(t0)
 }
 
@@ -127,7 +145,7 @@ export function startAmbience() {
   lfo.connect(lfoGain)
   lfoGain.connect(waveGain.gain)
   lfo.start()
-  waveSrc.connect(waveLP).connect(waveGain).connect(c.destination)
+  waveSrc.connect(waveLP).connect(waveGain).connect(masterGain)
   waveSrc.start()
 }
 
@@ -165,7 +183,7 @@ export function setDread(v) {
     lfo.start()
     dreadGain = c.createGain()
     dreadGain.gain.value = 0
-    dreadOsc.connect(dreadGain).connect(c.destination)
+    dreadOsc.connect(dreadGain).connect(masterGain)
     dreadOsc.start()
   }
   dreadGain.gain.setTargetAtTime(k * 0.085, c.currentTime, 1.4)
@@ -205,7 +223,7 @@ export function setSurfRoll(v) {
     lp.Q.value = 0.7
     surfGain = c.createGain()
     surfGain.gain.value = 0
-    surfNode.connect(lp).connect(surfGain).connect(c.destination)
+    surfNode.connect(lp).connect(surfGain).connect(masterGain)
     // 浪尖翻白时的泡沫嘶声
     const bp = c.createBiquadFilter()
     bp.type = 'bandpass'
@@ -213,7 +231,7 @@ export function setSurfRoll(v) {
     bp.Q.value = 0.6
     surfHissGain = c.createGain()
     surfHissGain.gain.value = 0
-    surfNode.connect(bp).connect(surfHissGain).connect(c.destination)
+    surfNode.connect(bp).connect(surfHissGain).connect(masterGain)
     // 缓慢起伏：浪一阵一阵地压过来，而不是一条死板的噪声
     const lfo = c.createOscillator()
     lfo.frequency.value = 0.33
@@ -254,7 +272,7 @@ export function tsunamiRoar() {
   lp.frequency.linearRampToValueAtTime(180, c.currentTime + dur)
   const g = c.createGain()
   g.gain.value = 0.5
-  src.connect(lp).connect(g).connect(c.destination)
+  src.connect(lp).connect(g).connect(masterGain)
   src.start()
 }
 
@@ -277,7 +295,7 @@ export function gullCry() {
   const pan = c.createStereoPanner ? c.createStereoPanner() : null
   if (pan) {
     pan.pan.value = (Math.random() * 2 - 1) * 0.85
-    pan.connect(c.destination)
+    pan.connect(masterGain)
   }
   const t0 = c.currentTime + 0.02
   for (let i = 0; i < n; i++) {
@@ -297,7 +315,7 @@ export function gullCry() {
     g.gain.exponentialRampToValueAtTime(vol, t + 0.03)
     g.gain.exponentialRampToValueAtTime(0.0006, t + 0.20)
     osc.connect(bp).connect(g)
-    g.connect(pan || c.destination)
+    g.connect(pan || masterGain)
     osc.start(t)
     osc.stop(t + 0.22)
   }
@@ -314,7 +332,7 @@ export function gullCrySad() {
   const pan = c.createStereoPanner ? c.createStereoPanner() : null
   if (pan) {
     pan.pan.value = (Math.random() * 2 - 1) * 0.8
-    pan.connect(c.destination)
+    pan.connect(masterGain)
   }
   let at = c.currentTime + 0.05
   for (let i = 0; i < n; i++) {
@@ -347,7 +365,7 @@ export function gullCrySad() {
     g.gain.exponentialRampToValueAtTime(0.032, at + 0.09)
     g.gain.exponentialRampToValueAtTime(0.0008, at + dur)
     osc.connect(bp).connect(lp).connect(g)
-    g.connect(pan || c.destination)
+    g.connect(pan || masterGain)
     osc.start(at)
     osc.stop(at + dur + 0.02)
     at += dur + 0.25 + Math.random() * 0.3
@@ -381,7 +399,7 @@ export function whaleSong() {
   g.gain.setValueAtTime(0.0001, t0)
   g.gain.linearRampToValueAtTime(0.075, t0 + 0.9)
   g.gain.linearRampToValueAtTime(0.0001, t0 + 4.4)
-  osc.connect(lp).connect(g).connect(c.destination)
+  osc.connect(lp).connect(g).connect(masterGain)
   // 海底回声
   const delay = c.createDelay(0.8)
   delay.delayTime.value = 0.42
@@ -390,7 +408,7 @@ export function whaleSong() {
   g.connect(delay)
   delay.connect(fb)
   fb.connect(delay)
-  delay.connect(c.destination)
+  delay.connect(masterGain)
   osc.start(t0)
   osc.stop(t0 + 4.6)
   vib.start(t0)
@@ -424,7 +442,7 @@ export function waveCrash(near = 1) {
   lp.frequency.exponentialRampToValueAtTime(260, t0 + dur)
   const g = c.createGain()
   g.gain.value = 0.28 * (0.5 + near * 0.5)
-  src.connect(lp).connect(g).connect(c.destination)
+  src.connect(lp).connect(g).connect(masterGain)
   src.start(t0)
 }
 

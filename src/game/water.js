@@ -338,7 +338,12 @@ export function createSea(scene) {
         vec2 lh = normalize(vec2(-L.x, -L.z) + vec2(1e-5));
         float sunPath = pow(max(dot(vh, lh), 0.0), 6.0);
         float glint = pow(fbm2(vWorldPos.xz * 1.6 + vec2(uTime * 0.55, -uTime * 0.42)), 6.0);
-        col += uSunColor * spec * 1.35 * uLight;
+        // 窄高光外再铺一层随波面起伏的柔光，远处渐渐合成光带。
+        float shimmer = pow(clamp(dot(N, H), 0.0, 1.0), 42.0);
+        float farBlend = smoothstep(16.0, 110.0, dCam);
+        float sunSheen = mix(spec * 1.18, shimmer * 0.32, farBlend);
+        col += uSunColor * (sunSheen + shimmer * (0.09 + 0.18 * rippleShade)) * uLight * (1.0 - 0.78 * uStorm);
+        col += vec3(0.006, 0.065, 0.045) * shallowK * (1.0 - fres) * uLight;
         col += uSunColor * glint * (0.05 + 0.42 * sunPath) * uLight;
 
         /* ---- 风暴终极压色：铅灰墨绿盖掉一切浅水亮色 ----

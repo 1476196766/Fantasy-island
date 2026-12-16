@@ -157,9 +157,21 @@ export function patchKingdomMaterial(mat, kind) {
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
-        vKW = (modelMatrix * vec4(transformed, 1.0)).xyz;
-        vKWN = normalize(mat3(modelMatrix) * objectNormal);`
+        mat4 kModel = modelMatrix;
+        #ifdef USE_INSTANCING
+          kModel = modelMatrix * instanceMatrix;
+        #endif
+        vKW = (kModel * vec4(transformed, 1.0)).xyz;
+        vKWN = normalize(mat3(kModel) * objectNormal);`
       )
+    if (kind === 'fish') {
+      shader.vertexShader = 'uniform float uKTime;\n' + shader.vertexShader.replace('mat4 kModel = modelMatrix;', `
+        #ifdef USE_INSTANCING
+          float tail = 1.0 - smoothstep(-0.56, 0.04, position.z);
+          transformed.x += 0.095 * tail * sin(uKTime * 7.0 + position.z * 5.0 + instanceMatrix[3].y);
+        #endif
+        mat4 kModel = modelMatrix;`)
+    }
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\n' + COMMON)
       .replace('#include <map_fragment>', '#include <map_fragment>\n' + (frag || ''))
@@ -196,8 +208,12 @@ export function patchJewelMaterial(mat) {
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
-        vKW = (modelMatrix * vec4(transformed, 1.0)).xyz;
-        vKWN = normalize(mat3(modelMatrix) * objectNormal);
+        mat4 kModel = modelMatrix;
+        #ifdef USE_INSTANCING
+          kModel = modelMatrix * instanceMatrix;
+        #endif
+        vKW = (kModel * vec4(transformed, 1.0)).xyz;
+        vKWN = normalize(mat3(kModel) * objectNormal);
         #ifdef USE_INSTANCING
           vKSeed = instanceMatrix[3].x * 0.37 + instanceMatrix[3].z * 0.71 + instanceMatrix[3].y * 0.13;
         #else
