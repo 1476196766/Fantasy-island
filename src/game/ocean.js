@@ -1335,6 +1335,61 @@ export function createOcean(scene) {
     })
   }
 
+  // ==================== 家岛浅滩水下花园（复制商店岛同款水生植物） ====================
+  {
+    // 家岛半径是商店岛的 0.9 倍：环形布置按同一比例缩放，植物模型、配色与参数完全沿用商店岛，不做改动
+    const HOME_SCALE = HOME.beachRadius / ISLAND.beachRadius
+    const homeTopR = HOME.beachRadius * 1.02
+    const homeBotR = homeTopR + (ISLAND.shoalRadius - ISLAND.beachRadius * 1.02) * HOME_SCALE
+    const ground = (p) => {
+      const r = Math.hypot(p.x - HOME.x, p.z - HOME.z)
+      if (r <= homeTopR) return OCEAN.seaLevel
+      if (r >= homeBotR) return OCEAN.floorDepth
+      return OCEAN.floorDepth * ((r - homeTopR) / (homeBotR - homeTopR))
+    }
+    const ring = (rMin, rMax, pow = 0.8) => () => {
+      const a = rand(Math.PI * 2)
+      const r = (rMin + Math.pow(Math.random(), pow) * (rMax - rMin)) * HOME_SCALE
+      return {
+        x: HOME.x + Math.cos(a) * r,
+        z: HOME.z + Math.sin(a) * r,
+        yOff: rand(-0.04, 0.08),
+      }
+    }
+    const SHORE_PALETTE = [
+      '#8cf07a', '#4ede9f', '#3fd7cf', '#63c8f5', '#a98bf5',
+      '#e07bff', '#ff8fb1', '#ffb45c', '#ffe066', '#7bf07a',
+      '#ff9ef0', '#5ce0c0',
+    ]
+    // 与商店岛完全相同的九组植物：矮草毯 / 主带海草丛 / 外圈海草 / 宽叶海带 / 珊瑚 / 海葵 / 海扇 / 海星
+    plantReef(ring(44, 56, 0.75), {
+      geometry: reef('grass',.62), side: THREE.DoubleSide, colors: SHORE_PALETTE,
+      bright: 1.6, glow: 0.46, count: 430, size: [0.8, 1.45], yBias: 0, ground, cap: 0.84,
+    })
+    plantReef(ring(56, 74, 1.2), {
+      geometry: reef('kelp',1.05), side: THREE.DoubleSide, colors: SHORE_PALETTE,
+      bright: 1.55, glow: 0.42, count: 520, size: [1.0, 1.8], yBias: 0, ground, cap: 0.86,
+    })
+    plantReef(ring(74, 92, 1.6), {
+      geometry: reef('grass',1.2), side: THREE.DoubleSide, colors: SHORE_PALETTE,
+      bright: 1.45, glow: 0.36, count: 190, size: [0.9, 1.6], yBias: 0, ground, cap: 0.86,
+    })
+    plantReef(ring(56, 78, 1.3), {
+      geometry: reef('kelp',1.48),
+      colors: ['#ff8fb1', '#ffb45c', '#c78bff', '#6fd6ff', '#8cf07a', '#ff6f91'],
+      count: 140, size: [0.9, 1.5], yBias: 0, ground, bright: 1.55, glow: 0.42, cap: 0.86, side: THREE.DoubleSide,
+    })
+    plantReef(ring(50, 76, 1.2), { geometry: reef('antler',1.1), colors: PALETTE.branch, bright: 1.45, glow: 0.4, count: 170, size: [0.75, 1.4], yBias: 0.3, ground, cap: 0.82 })
+    plantReef(ring(50, 78, 1.2), { geometry: reef('plate',.8), colors: PALETTE.brain, bright: 1.4, glow: 0.38, count: 120, size: [0.7, 1.3], yBias: 0.25, ground, cap: 0.82 })
+    plantReef(ring(50, 76, 1.2), { geometry: makeAnemone(), colors: PALETTE.anemone, bright: 1.5, glow: 0.44, count: 130, size: [0.7, 1.4], yBias: 0.15, ground, cap: 0.82 })
+    plantReef(ring(52, 80, 1.2), { geometry: reef('fan',1.18), colors: PALETTE.fan, bright: 1.4, glow: 0.38, count: 90, size: [0.85, 1.5], yBias: 0.5, ground, cap: 0.8, side: THREE.DoubleSide })
+    plantReef(ring(45, 74, 1.3), {
+      geometry: makeStarfish(),
+      colors: ['#ff8f5c', '#ff6f91', '#ffc26b', '#8fa5f2'],
+      count: 70, size: [0.8, 1.4], yBias: 0.04, ground, sway: false, glow: 0.18,
+    })
+  }
+
   // ==================== 每帧更新 ====================
   const glbWeeds = []
   const colliders = []
