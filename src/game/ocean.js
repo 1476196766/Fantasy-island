@@ -21,6 +21,8 @@ import { createPebbleField, createCoralStickField, createCrabField } from './bea
 import { BOAT_LEN, BOAT_HALF_W } from './boat.js'
 import { makePalm, makeSeagrassGeo, makeKelpGeo, getPalmMaterial, getBroadleafMaterial } from './flora.js'
 import { createShopVilla } from './villa.js'
+import { dressCoast } from './coastModels.js'
+import { reef } from './reef.js'
 import { createHomeIsland, HOME } from './homeIsland.js'
 import { PinkOctopus } from './creatures.js'
 
@@ -118,6 +120,8 @@ export function createOcean(scene) {
   let shopPosOut = null
   // 商店别墅的矩形占地（人物步行时用来挡墙，避免穿模）
   let shopBoxOut = null
+  const coastProps = []
+  let coastShop = null, homeIsland = null
   // 石子小路中线（[x, z] 点列），椰树 / 遮阳伞布置时要避开
   let pathXZ = null
   function distToPathPt(x, z) {
@@ -437,6 +441,7 @@ export function createOcean(scene) {
   let rainVel = null
   let waveWall = null       // 海啸巨浪墙
   let waveWallT = -1
+
   // 环境音调度（海鸥 / 鲸鱼 / 巨浪 / 雨声）
   let gullTimer = 3.5
   let whaleTimer = 18
@@ -463,6 +468,8 @@ export function createOcean(scene) {
     const lowSun = clamp(1 - Math.abs(elev) / 0.30, 0, 1) * clamp((elev + 0.10) / 0.14, 0, 1)
     lastDayF = dayF
     lastNightK = nightK
+    homeIsland?.villa?.group.userData.building?.setNight(nightK)
+    coastShop?.userData.building?.setNight(nightK)
     lastLowSun = lowSun
 
     // 太阳方位：拉扁一点，让它在岛正上方的天幕里横移
@@ -506,14 +513,14 @@ export function createOcean(scene) {
     sunLight.color.copy(_c3)
     sunLight.intensity = 0.55 + dayF * 2.55 - lowSun * 0.55 + nightK * 0.45
 
-    hemi.intensity = 0.62 + dayF * 0.34
-    _c1.copy(new THREE.Color(0xbfe8ff)).lerp(new THREE.Color(0x2c3f63), nightK)
-    hemi.color.copy(_c1)
-    _c2.copy(new THREE.Color(0xe8d7a8)).lerp(new THREE.Color(0x24304a), nightK)
-    hemi.groundColor.copy(_c2)
-    fill.intensity = 0.34 + dayF * 0.2
-    amb.intensity = 0.42 + dayF * 0.16 - nightK * 0.12
-    bounce.intensity = 0.34 + dayF * 0.18
+    // 天光和海面反光分开调，保留夜间能见度与黄昏暖色轮廓。
+    hemi.intensity = 0.69 + dayF * 0.48
+    hemi.color.setHex(0xbde6ff).lerp(_c1.setHex(0x506ba5), nightK)
+    hemi.groundColor.setHex(0x87c9c7).lerp(_c2.setHex(0x203750), nightK)
+    fill.intensity = 0.32 + dayF * 0.17
+    amb.intensity = 0.28 + dayF * 0.06
+    bounce.color.setHex(0xffedcf).lerp(_c1.setHex(0xffa570), duskK).lerp(C.moon, nightK)
+    bounce.intensity = 0.24 + dayF * 0.16 + duskK * 0.32
     floorLight.intensity = 1.1 + dayF * 0.8
     floorFill.intensity = 0.7 + dayF * 0.4
 
@@ -891,7 +898,8 @@ export function createOcean(scene) {
     const geo = addDepthColors(geometry.clone())
     geometry.computeBoundingBox()
     const geoH = Math.max(0.25, geometry.boundingBox.max.y - geometry.boundingBox.min.y)
-    const mat = coralMaterial(side, options.glow ?? 0.34, sway)
+    const baked = ['antler','plate','sponge','fan'].includes(geometry.name)
+    const mat = coralMaterial(baked ? THREE.DoubleSide : side, options.glow ?? 0.34, sway)
     const inst = new THREE.InstancedMesh(geo, mat, count)
     inst.frustumCulled = false
     for (let i = 0; i < count; i++) {
@@ -904,7 +912,7 @@ export function createOcean(scene) {
         const depth = Math.max(0.1, OCEAN.seaLevel - gy)
         s = Math.min(s, (depth * (options.cap ?? 0.88)) / geoH)
       }
-      v3.set(p.x, gy + s * yBias + (p.yOff ?? 0), p.z)
+      v3.set(p.x, gy + s * (baked ? -.035 : yBias) + (p.yOff ?? 0), p.z)
       eul.set(rand(-0.08, 0.08), rand(Math.PI * 2), rand(-0.08, 0.08))
       q.setFromEuler(eul)
       s3.set(s * rand(0.9, 1.15), s * rand(0.85, 1.2), s * rand(0.9, 1.15))
@@ -951,11 +959,11 @@ export function createOcean(scene) {
     return { x: Math.cos(a) * r, z: Math.sin(a) * r, yOff: rand(-0.08, 0.14) }
   }
 
-  plantReef(pickCluster, { geometry: makeBranchCoral(7, 1.2), colors: PALETTE.branch, count: 170, size: [1.0, 2.6], yBias: 0.45 })
-  plantReef(pickCluster, { geometry: makeBrainCoral(), colors: PALETTE.brain, count: 110, size: [0.8, 2.1], yBias: 0.32 })
-  plantReef(pickCluster, { geometry: makeTubeCoral(), colors: PALETTE.tube, count: 105, size: [1.0, 2.2], yBias: 0.5 })
-  plantReef(pickCluster, { geometry: makeFanCoral(), colors: PALETTE.fan, count: 80, size: [1.1, 2.3], yBias: 0.85, side: THREE.DoubleSide })
-  plantReef(pickScatter, { geometry: makeBranchCoral(5, 0.9), colors: PALETTE.branch, count: 70, size: [0.8, 1.8], yBias: 0.45 })
+  plantReef(pickCluster, { geometry: reef('antler',1.2), colors: PALETTE.branch, count: 170, size: [1.0, 2.6], yBias: 0.45 })
+  plantReef(pickCluster, { geometry: reef('plate',.8), colors: PALETTE.brain, count: 110, size: [0.8, 2.1], yBias: 0.32 })
+  plantReef(pickCluster, { geometry: reef('sponge',1.1), colors: PALETTE.tube, count: 105, size: [1.0, 2.2], yBias: 0.5 })
+  plantReef(pickCluster, { geometry: reef('fan',1.18), colors: PALETTE.fan, count: 80, size: [1.1, 2.3], yBias: 0.85, side: THREE.DoubleSide })
+  plantReef(pickScatter, { geometry: reef('antler',.9), colors: PALETTE.branch, count: 70, size: [0.8, 1.8], yBias: 0.45 })
   plantReef(pickScatter, { geometry: makeAnemone(), colors: PALETTE.anemone, count: 60, size: [0.9, 1.9], yBias: 0.2 })
   plantReef(pickScatter, { geometry: makeUrchin(), colors: ['#5b4b8a', '#7a5f9e', '#4d5f8a', '#8a5f6e'], count: 45, size: [0.9, 1.8], yBias: 0.15, sway: false })
   plantReef(pickScatter, { geometry: makeStarfish(), colors: ['#ff8f5c', '#ff6f91', '#ffc26b', '#8fa5f2'], count: 40, size: [0.9, 1.9], yBias: 0.06, sway: false })
@@ -1033,7 +1041,7 @@ export function createOcean(scene) {
   const ISLAND_POS = new THREE.Vector3(ISLAND.x, 0, ISLAND.z)
   const islandGroup = new THREE.Group()
   // 家（第二座岛）/ 粉红章鱼 / 玩家位置（供栅栏门感应、夜间灯光使用）
-  let homeIsland = null
+  // 家岛引用在首次昼夜计算前初始化。
   const homePlayerPos = new THREE.Vector3(0, 0, 0)
   const octopuses = []
   const crabFields = []   // 两座岛沙滩上的螃蟹群（每帧要驱动爬行动画）
@@ -1168,7 +1176,7 @@ export function createOcean(scene) {
         eul.set(0, rand(Math.PI * 2), rand(-0.1, 0.1))
         q.setFromEuler(eul)
         // 商店占位 / 石子路面上不长草
-        const inShop = Math.hypot(sv.x - (ISLAND_POS.x - 6.5), sv.z - (ISLAND_POS.z + 4)) < 8.2
+        const inShop = Math.abs(sv.x - (ISLAND_POS.x - 6.5)) < 10.1 && Math.abs(sv.z - (ISLAND_POS.z + 4)) < 6.5
         const s = inShop || distToPathPt(sv.x, sv.z) < 1.2 ? 0.001 : rand(0.75, 1.55)
         const m4 = new THREE.Matrix4().compose(sv, q, new THREE.Vector3(s, s, s))
         inst.setMatrixAt(i, m4)
@@ -1255,7 +1263,7 @@ export function createOcean(scene) {
       const x = ISLAND_POS.x + Math.cos(a) * r
       const z = ISLAND_POS.z + Math.sin(a) * r
       // 避开商店别墅
-      if (Math.hypot(x - shopC.x, z - shopC.z) < 12.4) continue
+      if (Math.abs(x-shopC.x)<14 && Math.abs(z-shopC.z)<10.5) continue
       // 避开栈桥中轴
       if (Math.abs(x - (ISLAND_POS.x - 2)) < 5 && z < ISLAND_POS.z - 20) continue
       // 避开石子小路（树干别长在路面上）
@@ -1295,30 +1303,30 @@ export function createOcean(scene) {
      * 现在统一压到「水面以下一点点」，只保留色彩的密度。 */
     // A. 近岸矮草毯：贴着沙洲斜坡铺满，叶尖略低于水面
     plantReef(ring(44, 56, 0.75), {
-      geometry: makeSeagrassGeo(6, 0.62), colors: SHORE_PALETTE,
+      geometry: reef('grass',.62), side: THREE.DoubleSide, colors: SHORE_PALETTE,
       bright: 1.6, glow: 0.46, count: 430, size: [0.8, 1.45], yBias: 0, ground, cap: 0.84,
     })
     // B. 主带：1.5~3m 水深里的中矮海草丛（不开花不遮视野）
     plantReef(ring(56, 74, 1.2), {
-      geometry: makeSeagrassGeo(8, 1.05), colors: SHORE_PALETTE,
+      geometry: reef('kelp',1.05), side: THREE.DoubleSide, colors: SHORE_PALETTE,
       bright: 1.55, glow: 0.42, count: 520, size: [1.0, 1.8], yBias: 0, ground, cap: 0.86,
     })
     // C. 外圈渐稀
     plantReef(ring(74, 92, 1.6), {
-      geometry: makeSeagrassGeo(6, 1.2), colors: SHORE_PALETTE,
+      geometry: reef('grass',1.2), side: THREE.DoubleSide, colors: SHORE_PALETTE,
       bright: 1.45, glow: 0.36, count: 190, size: [0.9, 1.6], yBias: 0, ground, cap: 0.86,
     })
     // 宽叶海带（矮化版，作为色块层次）
     plantReef(ring(56, 78, 1.3), {
-      geometry: makeKelpGeo(3),
+      geometry: reef('kelp',1.48),
       colors: ['#ff8fb1', '#ffb45c', '#c78bff', '#6fd6ff', '#8cf07a', '#ff6f91'],
       count: 140, size: [0.9, 1.5], yBias: 0, ground, bright: 1.55, glow: 0.42, cap: 0.86, side: THREE.DoubleSide,
     })
     // 彩色珊瑚丛 / 脑纹珊瑚 / 海葵 / 海扇（贴着沙洲斜坡，都是矮桩）
-    plantReef(ring(50, 76, 1.2), { geometry: makeBranchCoral(6, 1.1), colors: PALETTE.branch, bright: 1.45, glow: 0.4, count: 170, size: [0.75, 1.4], yBias: 0.3, ground, cap: 0.82 })
-    plantReef(ring(50, 78, 1.2), { geometry: makeBrainCoral(), colors: PALETTE.brain, bright: 1.4, glow: 0.38, count: 120, size: [0.7, 1.3], yBias: 0.25, ground, cap: 0.82 })
+    plantReef(ring(50, 76, 1.2), { geometry: reef('antler',1.1), colors: PALETTE.branch, bright: 1.45, glow: 0.4, count: 170, size: [0.75, 1.4], yBias: 0.3, ground, cap: 0.82 })
+    plantReef(ring(50, 78, 1.2), { geometry: reef('plate',.8), colors: PALETTE.brain, bright: 1.4, glow: 0.38, count: 120, size: [0.7, 1.3], yBias: 0.25, ground, cap: 0.82 })
     plantReef(ring(50, 76, 1.2), { geometry: makeAnemone(), colors: PALETTE.anemone, bright: 1.5, glow: 0.44, count: 130, size: [0.7, 1.4], yBias: 0.15, ground, cap: 0.82 })
-    plantReef(ring(52, 80, 1.2), { geometry: makeFanCoral(), colors: PALETTE.fan, bright: 1.4, glow: 0.38, count: 90, size: [0.85, 1.5], yBias: 0.5, ground, cap: 0.8, side: THREE.DoubleSide })
+    plantReef(ring(52, 80, 1.2), { geometry: reef('fan',1.18), colors: PALETTE.fan, bright: 1.4, glow: 0.38, count: 90, size: [0.85, 1.5], yBias: 0.5, ground, cap: 0.8, side: THREE.DoubleSide })
     // 零星海星点缀（趴在沙上，不自发光免得像灯）
     plantReef(ring(45, 74, 1.3), {
       geometry: makeStarfish(),
@@ -1849,7 +1857,7 @@ export function createOcean(scene) {
         loadGLB(loader, baseUrl + 'rock_a.glb'),
         loadGLB(loader, baseUrl + 'rock_b.glb'),
         loadGLB(loader, baseUrl + 'rock_c.glb'),
-        loadGLB(loader, baseUrl + 'seaweed.glb'),
+        loadGLB(loader, baseUrl + 'seaweed_alt.glb'),
       ])
 
       function settle(obj, depth) {
@@ -1869,17 +1877,11 @@ export function createOcean(scene) {
             : (tint ? new THREE.Color(tint) : null)
           for (let i = 0; i < mats.length; i++) {
             const mm = mats[i]
-            const map = mm.map || null
-            if (map) map.colorSpace = THREE.SRGBColorSpace
-            mats[i] = new THREE.MeshStandardMaterial({
-              map,
-              color: tintColor ? tintColor.clone() : (mm.color ? mm.color.clone() : new THREE.Color('#ffffff')),
-              roughness: 0.85,
-              metalness: 0.02,
-              side: mm.side ?? THREE.FrontSide,
-              transparent: mm.transparent,
-              opacity: mm.opacity,
-            })
+            // 保留 glTF 的法线、ORM、透明裁切及物理材质扩展。只为局部调色复制材质。
+            if (tintColor && mm.color) {
+              mats[i] = mm.clone()
+              mats[i].color.multiply(tintColor)
+            }
           }
           m.material = mats.length === 1 ? mats[0] : mats
         })
@@ -2102,26 +2104,32 @@ export function createOcean(scene) {
         umb.rotation.y = rand(Math.PI * 2)
         settle(umb, 0.02)
         islandGroup.add(umb, chair)
+        const sand = groundY(cx, cz) ?? 0.02
+        coastProps.push({ name: 'patio-umbrella', old: umb, width: 3.45, depth: 3.45, yaw: umb.rotation.y, ground: sand - 0.04 })
+        chair.position.set(cx + out.x * 1.17, chair.position.y, cz + out.y * 1.17)
+        coastProps.push({ name: 'sun-lounger', old: chair, width: 1.03, depth: 2.2, yaw: Math.PI / 2 - a0, ground: (groundY(chair.position.x, chair.position.z) ?? sand) - 0.025 })
       }
       // ---------- 商店：一层蓝白大平房（正面朝向沙滩，门楣上挂大招牌） ----------
       const shopPos = { x: P.x - 6.5, z: P.z + 4 }
       const villa = createShopVilla()
+      coastShop = villa
       villa.position.set(shopPos.x, 0.16, shopPos.z)
       islandGroup.add(villa)
       shopPosOut = shopPos
-      shopBoxOut = { x: shopPos.x, z: shopPos.z - 0.1, hw: 6.9, hd: 4.7 }
+      shopBoxOut = { x: shopPos.x, z: shopPos.z - 0.1, hw: 9.88, hd: 6.03 }
 
       // 别墅门前的货摊：木箱 + 木桶 + 小货架，强化“这就是商店”的氛围
       {
         const crateMat = new THREE.MeshStandardMaterial({ color: '#c98a4b', roughness: 0.8 })
         const barrelMat = new THREE.MeshStandardMaterial({ color: '#9a6a3c', roughness: 0.82 })
-        for (const [cx, cz, s] of [[-5.2, -5.2, 0.9], [-4.3, -5.4, 0.7], [5.2, -5.2, 0.9], [4.3, -5.5, 0.65]]) {
+        for (const [cx, cz, s] of [[-7.3, -7.2, 0.9], [-6.2, -7.4, 0.7], [7.3, -7.2, 0.9], [6.2, -7.4, 0.65]]) {
           const crate = new THREE.Mesh(new THREE.BoxGeometry(s, s, s), crateMat)
           crate.position.set(shopPos.x + cx, 0.16 + s / 2, shopPos.z + cz)
           crate.rotation.y = rand(-0.4, 0.4)
           islandGroup.add(crate)
+          coastProps.push({ name: s > 0.8 ? 'fish-crate-catch' : 'apple-crate', old: crate, width: s, depth: s, yaw: Math.PI + crate.rotation.y, ground: 0.16 })
         }
-        for (const [bx, bz] of [[-7.6, -3.4], [7.6, -3.4]]) {
+        for (const [bx, bz] of [[-10.7, -3.4], [10.7, -3.4]]) {
           const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.46, 0.95, 12), barrelMat)
           barrel.position.set(shopPos.x + bx, 0.62, shopPos.z + bz)
           islandGroup.add(barrel)
@@ -2132,6 +2140,7 @@ export function createOcean(scene) {
           hoop.rotation.x = Math.PI / 2
           hoop.position.set(shopPos.x + bx, 0.85, shopPos.z + bz)
           islandGroup.add(hoop)
+          coastProps.push({ name: 'rum-barrel', old: barrel, extra: hoop, width: 0.85, depth: 1.35, yaw: Math.PI, ground: 0.16 })
         }
       }
 
@@ -2299,6 +2308,8 @@ export function createOcean(scene) {
     } catch (e) {
       console.warn('环境 GLB 加载失败（保留程序化环境）:', e)
     }
+    await dressCoast(loader, baseUrl, homeIsland, coastShop, coastProps, crabFields, islandGroup)
+    coastProps.length = 0
   }
 
   // ==================== 家：斜对面的第二座岛 ====================
