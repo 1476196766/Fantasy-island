@@ -225,6 +225,53 @@ export class Fish {
     this.target = new THREE.Vector3()
     this.desiredY = 0
     this.inSchool = !!opts.school
+    if (typeDef.id === 'clown' && Fish.clownModel) this.useClownModel()
+    else this.useCoastModel()
+  }
+
+  static coastModels = new Map()
+
+  static registerCoastModel(id, gltf, fish) {
+    const model = gltf.scene
+    const clip = gltf.animations.find(a => a.name === 'swim')
+    const body = model.getObjectByProperty('isMesh', true)
+    if (!body || (!clip && !body.morphTargetInfluences?.length)) throw Error('缺少游动动作')
+    const bounds = new THREE.Box3().setFromObject(model, true)
+    const length = bounds.max.z - bounds.min.z
+    if (!(length > 0)) throw Error('鱼体尺寸异常')
+    const k = (id === 'shark' ? 2.15 : 1.75) / length
+    const center = bounds.getCenter(new THREE.Vector3())
+    model.scale.multiplyScalar(k)
+    model.position.addScaledVector(center, -k)
+    Fish.coastModels.set(id, { model, clip })
+    for (const f of fish) if (f.type.id === id) f.useCoastModel()
+  }
+
+  useCoastModel() {
+    const asset = Fish.coastModels.get(this.type.id)
+    if (!asset || this.swimmer || this.swimMixer) return
+    const model = skeletonClone(asset.model)
+    if (asset.clip) {
+      this.swimMixer = new THREE.AnimationMixer(model)
+      const action = this.swimMixer.clipAction(asset.clip).play()
+      action.time = this.phase / (2 * Math.PI) * asset.clip.duration
+      action.timeScale = 0.85 + this.speed * 0.08
+    } else this.swimmer = model.getObjectByProperty('isMesh', true)
+    this.mesh.clear().add(model)
+    this.tail = null
+  }
+
+  useClownModel() {
+    if (this.type.id !== 'clown' || this.swimmer) return
+    this.swimmer = Fish.clownModel.clone()
+    this.mesh.clear().add(this.swimmer)
+    this.tail = null
+  }
+
+  beatTail(angle, dt) {
+    if (this.swimMixer) this.swimMixer.update(dt)
+    else if (this.swimmer) this.swimmer.morphTargetInfluences[0] = angle
+    else this.tail.rotation.y = angle * 0.45
   }
 
   /** 重生：默认全图随机；传入 cx/cz/spread 可在指定中心附近生成（用于出生点周围布鱼） */
@@ -251,9 +298,9 @@ export class Fish {
   }
 
   /** 群内鱼：只做局部摆动（由鱼群控制整体位置） */
-  updateSchoolLocal(t) {
+  updateSchoolLocal(t, dt = 0) {
     if (this.captured) return
-    this.tail.rotation.y = Math.sin(t * 6.5 + this.phase) * 0.45
+    this.beatTail(Math.sin(t * 6.5 + this.phase), dt)
     this.mesh.rotation.y = Math.sin(t * 2.2 + this.phase) * 0.18
     this.mesh.position.x += Math.sin(t * 1.8 + this.phase) * 0.02
     this.mesh.position.z += Math.cos(t * 1.6 + this.phase) * 0.02
@@ -303,7 +350,7 @@ export class Fish {
     this.mesh.position.copy(this.pos)
     this.mesh.rotation.y = this.yaw
     this.mesh.rotation.x = clamp((this.desiredY - this.pos.y) * 0.15, -0.25, 0.25)
-    this.tail.rotation.y = Math.sin(t * 7 + this.phase) * 0.45
+    this.beatTail(Math.sin(t * 7 + this.phase), dt)
   }
 }
 
@@ -345,7 +392,7 @@ export class FishSchool {
     // 同步群内每条鱼的世界坐标（捕鱼距离判定、碰撞检测依赖 f.pos）
     for (const f of this.fish) {
       f.pos.set(cx + f.offset.x, gy + f.offset.y, cz + f.offset.z)
-      f.updateSchoolLocal(t)
+      f.updateSchoolLocal(t, dt)
     }
   }
 
@@ -515,6 +562,11 @@ export class Turtle {
     this.price = 260
   }
 
+  useTurtleModel(model) {
+    this.swimmer = model.clone()
+    this.group.clear().add(this.swimmer)
+  }
+
   /** 捕获后重生：回到船周附近海域 */
   respawn(nearX = 0, nearZ = 0) {
     this.captured = false
@@ -534,7 +586,8 @@ export class Turtle {
       this.baseY + Math.sin(t * 0.4 + this.phase) * 0.25,
       this.baseZ + Math.sin(this.angle) * r
     )
-    this.group.rotation.y = -this.angle + Math.PI / 2
+    this.group.rotation.y = -this.angle
+    if (this.swimmer) this.swimmer.morphTargetInfluences[0] = Math.sin(t * 2.3 + this.phase)
   }
 }
 
@@ -626,7 +679,8 @@ export class Shark {
       if (!o.isMesh) return
       o.frustumCulled = false
       for (const m of [].concat(o.material)) {
-        if (m.map) m.map.colorSpace = THREE.SRGBColorSpace
+        // 旧鲨鱼仅用顶点色。带贴图或没有顶点色的替换资产沿用作者的材质。
+        if (!o.geometry.attributes.color || gltf.parser?.json.textures?.length || m.map || m.normalMap) continue
         if ('roughness' in m) m.roughness = 0.66
         if ('metalness' in m) m.metalness = 0.02
         m.color?.set('#ffffff')
@@ -641,7 +695,7 @@ export class Shark {
             /* glsl */ `
             #include <map_fragment>
             float lum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
-            diffuseColor.rgb *= mix(1.0, 0.52, smoothstep(0.66, 0.24, lum));
+            diffuseColor.rgb *= mix(0.52, 1.0, smoothstep(0.24, 0.66, lum));
             `
           )
           shader.fragmentShader = shader.fragmentShader.replace(
