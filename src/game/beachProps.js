@@ -398,6 +398,8 @@ export function createCrabField(o) {
         g.rotation.y = -c.dir + Math.PI / 2
       }
       // 腿摆动：左右相位相反，看起来像交替迈步
+      const moving = g.userData.walkingMesh
+      if (moving) moving.morphTargetInfluences[0] = Math.sin(t * (c.walk ? 8.5 : 2) + c.phase) * (c.walk ? 1 : 0.2)
       const legs = g.userData.legs
       for (let i = 0; i < legs.length; i++) {
         const p = legs[i]

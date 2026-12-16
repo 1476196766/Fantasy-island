@@ -212,8 +212,9 @@ export function createBoat() {
 
   const hullMat = new THREE.MeshStandardMaterial({
     map: woodTex,
-    color: '#c1a184',
-    roughness: 0.74,
+    bumpMap: woodTex, bumpScale: 0.012,
+    color: '#f4d3ac',
+    roughness: 0.51,
     metalness: 0.02,
     side: THREE.DoubleSide,
   })
@@ -343,6 +344,21 @@ export function createBoat() {
   const rimCurve = new THREE.CatmullRomCurve3(rimPts, true, 'catmullrom', 0.5)
   const rim = new THREE.Mesh(new THREE.TubeGeometry(rimCurve, 130, 0.038, 7, true), trimMat)
   group.add(rim)
+
+  // 漆面腰线、黄铜压边和两排铆钉共用舷缘轮廓。
+  const brass = new THREE.MeshStandardMaterial({ color: 0xffbf62, roughness: 0.34, metalness: 0.46 })
+  const enamel = new THREE.MeshStandardMaterial({ color: 0x12636b, roughness: 0.30 })
+  const railWidth = (z, offset) => hullHalf(z) * wallScaleAt(WALL_H - offset) + 0.009
+  for (const [offset, radius, material] of [[0.079, 0.048, enamel], [0.133, 0.012, brass]]) {
+    const path = rimPts.map(p => new THREE.Vector3(Math.sign(p.x) * railWidth(p.z, offset), p.y - offset, p.z))
+    group.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(path, true), 144, radius, 8, true), material))
+  }
+  const studs = new THREE.InstancedMesh(new THREE.SphereGeometry(0.023, 8, 6), brass, 20)
+  for (let i = 0; i < 20; i++) {
+    const z = (i % 10 - 4.5) * 0.46
+    studs.setMatrixAt(i, new THREE.Matrix4().makeTranslation((i < 10 ? -1 : 1) * (railWidth(z, 0.079) + 0.044), HULL_TOP + sheerAt(z) - 0.079, z))
+  }
+  group.add(studs)
 
   // ---------- 横座板（贴着舷沿的两块整宽薄板，参考图无腿） ----------
   for (const z of [-0.52, 0.86]) {
@@ -500,9 +516,24 @@ export function createBoat() {
   }
 
 
-  // ---------- 外部模型替换（保留接口；现用程序化木船） ----------
-  function setShipModel() {
-    /* 外部 GLB 船若贴图加载失败会变成一块纯色，观感很差，已不再使用 */
+  // Grab3D Rowboat, CC0. Preserve the player and the gameplay transform.
+  const fallbackHull = group.children.filter(child => child !== player && child !== shadow)
+  let oars = []
+  function setShipModel(model) {
+    const hull = model.getObjectByName('rowboat_body')
+    if (!hull?.material?.map || !hull.material.normalMap || oars.length) throw new Error('木船模型或贴图不完整')
+    const pair = ['port', 'starboard'].map(side => model.getObjectByName(`rowboat_oar_${side}`))
+    if (!pair.every(Boolean)) throw new Error('缺少船桨')
+    const cinematic = cinematicOn
+    if (cinematic) setCinematic(false)
+    // 3.683 m hull, +Z bow. Centre thwart at y=.428, player feet at y=.1485.
+    model.scale.set(1.16, 1.06, BOAT_LEN / 3.6826054)
+    model.position.y = -0.305
+    model.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true } })
+    for (const child of fallbackHull) group.remove(child)
+    group.add(model)
+    oars = pair
+    if (cinematic) setCinematic(true)
   }
 
   // ---------- 动画 ----------
