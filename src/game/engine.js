@@ -104,9 +104,9 @@ const FISH_DAWN_PLAN = [
 const GradeShader = {
   uniforms: {
     tDiffuse: { value: null },
-    uSat: { value: 1.4 },
+    uSat: { value: 1.22 },
     uVignette: { value: 0.92 },
-    uWarm: { value: 0.035 },
+    uWarm: { value: 0.022 },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -124,14 +124,17 @@ const GradeShader = {
     void main() {
       vec3 c = texture2D(tDiffuse, vUv).rgb;
       float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
-      // 提饱和（海水更通透，珊瑚更鲜艳）
-      c = mix(vec3(l), c, uSat);
+      // 只增强低饱和中间调，保留珊瑚、肤色和浪花的细节。
+      float chroma = max(c.r,max(c.g,c.b)) - min(c.r,min(c.g,c.b));
+      float mids = 4.0 * l * (1.0 - l);
+      c = mix(vec3(l), c, 1.0 + (uSat - 1.0) * mids * (1.0 - smoothstep(0.12,0.65,chroma)));
+      c += 0.045 * mids * (l - 0.45);
       // 暗部压一点冷、亮部提一点暖，增强空气感
       c = mix(c, c * vec3(0.95, 0.99, 1.06), (1.0 - l) * 0.35);
       c += vec3(uWarm, uWarm * 0.72, 0.0) * smoothstep(0.55, 1.0, l);
       // 柔和暗角
       vec2 p = vUv - 0.5;
-      float vig = smoothstep(0.86, 0.22, length(p) * 1.28);
+      float vig = 1.0 - smoothstep(0.22, 0.86, length(p) * 1.28);
       c *= mix(1.0 - (1.0 - uVignette) * 0.55, 1.0, vig);
       gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
     }
@@ -236,6 +239,9 @@ export class FishingGame {
 
     this.raycaster = new THREE.Raycaster()
     this.clock = new THREE.Timer()
+    this.simTime = 0
+    this.paused = false
+    this.pixelBudget = 3000000
     this.rafId = 0
     this.running = false
     this.controlLocked = false
@@ -634,11 +640,25 @@ export class FishingGame {
   bindInput() {
     this.onKeyDown = (e) => {
       const k = e.key.toLowerCase()
+      // ---- 隐藏快捷键：Ctrl + `（反引号，Esc 下面那个键）在捕鱼世界 ⇄ 人鱼王国之间切换 ----
+      // 同时接受 Ctrl + Shift + 1（也就是 Ctrl + !），两种按法等效
+      // 任何界面下都生效（开始界面、暂停中也可以），线上同样可用
+      if (e.ctrlKey && !e.altKey && (e.code === 'Backquote' || k === '`' || k === '~' || k === '!')) {
+        e.preventDefault()
+        if (!e.repeat) this.toggleRealmShortcut()
+        return
+      }
+      if (this.paused) {
+        if (k === 'escape' && !e.repeat) { e.preventDefault(); this.hooks.togglePause() }
+        return
+      }
+      if (e.repeat && ['escape', 'tab', 'z', 'b'].includes(k)) { e.preventDefault(); return }
       if (['w', 'a', 's', 'd', ' ', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) e.preventDefault()
       // ---- 人鱼王国：按键全部交给水下场景（WASD 游动 / 空格拾取） ----
       if (this.mermaidRealm && this.kingdom) {
         if (k === 'escape') { e.preventDefault(); this.hooks.togglePause(); return }
         if (k === 'tab') { e.preventDefault(); this.kingdom.onKey('tab', true); return }
+        if (k === ' ' && e.repeat) return
         this.kingdom.onKey(k, true)
         return
       }
@@ -684,6 +704,7 @@ export class FishingGame {
     }
 
     this.onPointerDown = (e) => {
+      if (this.paused) return
       // ---- 人鱼王国：左键推进对白 / 收技能卡，右键拖动看四周 ----
       if (this.mermaidRealm && this.kingdom) {
         if (e.button === 0) { this.kingdom.advance(); return }
@@ -719,6 +740,7 @@ export class FishingGame {
       if (e.button === 2) this.camDragging = false
     }
     this.onWheel = (e) => {
+      if (this.paused) return
       if (this.mermaidRealm && this.kingdom) {
         e.preventDefault()
         this.kingdom.zoom(e.deltaY)
@@ -734,9 +756,15 @@ export class FishingGame {
       const h = this.canvas.clientHeight || window.innerHeight || 1
       this.camera.aspect = w / h
       this.camera.updateProjectionMatrix()
+      const ratio = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(this.pixelBudget / Math.max(1, w * h)))
+      if (this.renderer.getPixelRatio() !== ratio) {
+        this.renderer.setPixelRatio(ratio)
+        this.composer.setPixelRatio(ratio)
+      }
       this.renderer.setSize(w, h, false)
       this.composer.setSize(w, h)
       this.resizeKingdom()
+      this.redrawPaused = true
     }
     window.addEventListener('keydown', this.onKeyDown)
     window.addEventListener('keyup', this.onKeyUp)
@@ -753,8 +781,17 @@ export class FishingGame {
     const animate = () => {
       this.rafId = requestAnimationFrame(animate)
       this.clock.update()
+      if (this.paused) {
+        if (this.redrawPaused) {
+          this.redrawPaused = false
+          this.composer.render()
+        }
+        return
+      }
       const dt = Math.min(this.clock.getDelta(), 0.05)
-      const t = this.clock.getElapsed()
+      this.simTime += dt
+      const t = this.simTime
+      this.hooks.onFrame?.(dt)
 
       if (this.dying) {
         // 死亡动画：镜头被浪卷走，其余逻辑冻结
@@ -800,6 +837,10 @@ export class FishingGame {
       // ---- 人鱼王国：独立的场景与镜头，仍然走同一个后期管线 ----
       if (this.mermaidRealm && this.kingdom) {
         try {
+          if (!this.kingdom.heroRoot) {
+            const hero = this.boat.getHero?.()
+            if (hero?.root) this.kingdom.attachHero(hero)
+          }
           this.kingdom.update(dt, t)
         } catch (err) {
           if (!this._realmError) {
@@ -830,9 +871,28 @@ export class FishingGame {
     }
   }
 
+  releaseControls() {
+    this.keys.clear()
+    this.kingdom?.keys.clear()
+    this.camDragging = false
+  }
+
+  setPaused(value) {
+    this.paused = value
+    this.releaseControls()
+    this.clock.reset()
+    this.redrawPaused = value
+  }
+
+  setQuality(mode) {
+    this.pixelBudget = mode === 'eco' ? 1350000 : mode === 'high' ? 5000000 : 3000000
+    this.bloomPass.enabled = mode !== 'eco'
+    this.onResize()
+  }
+
   setControlLock(v) {
     this.controlLocked = v
-    if (v) this.keys.clear()
+    if (v) this.releaseControls()
   }
 
   // ==================== 昼夜循环 ====================
@@ -1311,6 +1371,14 @@ export class FishingGame {
     this.enteringMystic = false
     this.enterT = 0
     this.mermaidRealm = false
+    this.renderPass.scene = this.scene
+    this.renderPass.camera = this.camera
+    this.boat.player.visible = true
+    this.boat.setCinematic?.(false)
+    this.nearShop = false
+    this.kingdom?.reset()
+    this._realmViaHotkey = false
+    this._realmReturnPose = null
     if (this.mystic) {
       this.mystic.openAmount = 0
       this.mystic.opening = false
@@ -1349,11 +1417,16 @@ export class FishingGame {
       this.boat.player.position.copy(this.playerOnBoardPos)
     }
     this.landed = false
+    this.firstPerson = false
+    this.followTarget.copy(this.boatPos)
+    this.camYaw = Math.PI
+    this.camPitch = 0.68
+    this.camDist = 18
+    this.releaseControls()
     this.baitActive = false
     this.baitTimeLeft = 0
     this.baitSprites.forEach((s) => this.scene.remove(s))
     this.baitSprites = []
-    this.projectiles.forEach((p) => this.scene.remove(p.group))
     this.particles.forEach((p) => { this.scene.remove(p.mesh); p.mesh.geometry.dispose(); p.mesh.material.dispose() })
     this.particles = []
     this.fishingFX?.clear()
@@ -1813,6 +1886,7 @@ export class FishingGame {
     // ---- 走完全程：进入人鱼王国 ----
     if (p >= 1 && !this.mermaidRealm) {
       this.mermaidRealm = true
+      this._realmViaHotkey = false   // 走隧道进来：离开时要按正常流程复位船的位置
       this.boat.setCinematic?.(false)
       this.boat.group.visible = false
       pl.visible = false
@@ -1820,6 +1894,60 @@ export class FishingGame {
       this.enterRealm()
       this.hooks.onMermaidRealm?.()
     }
+  }
+
+  /* ------------------------------------------------------------
+   *  隐藏快捷键：Ctrl + `（或 Ctrl + Shift + 1）在捕鱼世界 ⇄ 人鱼王国之间切换。
+   *  1. 进王国 = 直接落到出生岛，界面和走完隧道那次一样（开场对白 → 技能卡）；
+   *  2. 只是「跳过去看」，不碰时空胶囊 / 时空隧道的解锁状态；
+   *  3. 再按一次 = 回捕鱼世界，金币、钥匙碎片、已拾取的珠宝全部保留。
+   *  任何界面下都能用，线上同样生效。
+   * ---------------------------------------------------------- */
+  toggleRealmShortcut() {
+    if (this.mermaidRealm) this.shortcutExitRealm()
+    else this.shortcutEnterRealm()
+  }
+
+  shortcutEnterRealm() {
+    if (!this.boat) return
+    // 记下当前位置：回来时若没被迷雾挡在反侧，就原样回到这里
+    this._realmReturnPose = { x: this.boatPos.x, z: this.boatPos.z, yaw: this.boatYaw, capsule: false }
+    this.enteringMystic = false          // 不启动漩涡过场，也就不会顺带开隧道
+    this.mermaidRealm = true
+    this._realmViaHotkey = true
+    this.boat.setCinematic?.(false)
+    this.boat.group.visible = false
+    if (this.boat.player) this.boat.player.visible = false
+    if (!this.kingdom) {
+      this.enterRealm()                  // 首次：建场景 + 播开场对白
+    } else {
+      // keepProgress = true：只回出生点，不清碎片 / 钥匙 / 已捡的珠宝
+      this.kingdom.reset(true)
+      this.kingdom.startDialogue(DIALOGUE_INTRO, 'intro')
+    }
+    this.hooks.onMermaidRealm?.()
+  }
+
+  shortcutExitRealm() {
+    // 如果是走隧道正经进来的，回去时按原流程复位船；快捷键进来的只做最小还原
+    if (this._realmViaHotkey !== true) {
+      this.returnFromMermaid()
+      this.hooks.onRealmExitKeepProgress?.()
+      return
+    }
+    this.mermaidRealm = false
+    if (this.renderPass) {
+      this.renderPass.scene = this.scene
+      this.renderPass.camera = this.camera
+    }
+    if (this.boat) {
+      this.boat.group.visible = true
+      if (this.boat.player) this.boat.player.visible = true
+    }
+    // 船放回海面：正面朝着家，不用绕过迷雾
+    this.placeBoatOnRealmReturn()
+    // 船的位置、昼夜、海面状态都不动，捕鱼玩法完全不打断
+    this.hooks.onRealmExitKeepProgress?.()
   }
 
   /* ------------------------------------------------------------
@@ -1849,6 +1977,7 @@ export class FishingGame {
       this.kingdom.startDialogue(DIALOGUE_INTRO, 'intro')
     } else {
       this.kingdom.reset()
+      this.kingdom.startDialogue(DIALOGUE_INTRO, 'intro')
     }
   }
 
@@ -1980,7 +2109,7 @@ export class FishingGame {
         this.islandCenter.z - toIsland.z * (this.islandRadius + 2)
       )
     }
-    const waveH = this.ocean.getWaveHeight(this.boatPos.x, this.boatPos.z, performance.now() / 1000)
+    const waveH = this.ocean.getWaveHeight(this.boatPos.x, this.boatPos.z, this.simTime)
     this.boatHeave = waveH * 0.92
     this.boat.group.position.set(
       this.boatPos.x,
@@ -2215,7 +2344,7 @@ export class FishingGame {
 
   /** 船行尾迹：螺旋桨冲刷 + 两侧 V 形浪迹 + 船首破浪（让海面留下明显的行驶痕迹） */
   spawnWake() {
-    const now = performance.now() / 1000
+    const now = this.simTime
     const mvx = Math.sin(this.boatYaw)
     const mvz = Math.cos(this.boatYaw)
     const sx = -mvz
@@ -2701,6 +2830,8 @@ export class FishingGame {
   }
 
   tryCatchNet() {
+    // 按住空格可连续收网，上一网结算之前不能覆盖动画与待结算渔获。
+    if (this.netAnim || this.landed || this.paused) return false
     const tool = this.tool
     // 用水平距离判定（鱼游在水面下，垂直距离不影响是否在船边）
     const bx = this.boatPos.x
@@ -2748,6 +2879,23 @@ export class FishingGame {
       this.startNetCatch(list)
     }
     return true
+  }
+
+  settleCatch(fish, kind) {
+    if (!fish.length) return
+    let gold = 0, largest = 1
+    const names = new Set()
+    for (const f of fish) {
+      f.mesh.removeFromParent()
+      const info = f.type || f
+      gold += info.price
+      largest = Math.max(largest, info.size || 1)
+      names.add(info.name)
+    }
+    this.state.gold += gold
+    this.state.fishCount += fish.length
+    const name = names.size === 1 ? names.values().next().value : `${names.size} 种海货`
+    this.hooks.onCatch({ name, size: largest, count: fish.length, price: gold }, gold, kind)
   }
 
   /** 徒手（网兜）动画：单条 */
@@ -2888,27 +3036,14 @@ export class FishingGame {
         this.catchNet.position.lerpVectors(a.to, a.back, e)
       }
       if (k >= 1) {
-        // 结算（兼容鱼 / 水母 / 海龟）
-        for (const f of a.fish) {
-          if (f.mesh.parent) f.mesh.parent.remove(f.mesh)
-          // 同一种鱼永远同一个价钱，不再随机浮动；水母 / 海龟自带 name / price
-          const info = f.type || f
-          const gold = info.price
-          this.state.gold += gold
-          this.state.fishCount += 1
-          this.hooks.onCatch(
-            { name: info.name, size: info.size || 1, price: gold },
-            gold,
-            'net'
-          )
-        }
+        this.netAnim = null
         this.catchNet.visible = false
         this.rodGroup.visible = false
         this.catchNet.scale.setScalar(1)
+        this.settleCatch(a.fish, a.kind)
         this.spawnBubbles(
           this.boatPos.clone().add(new THREE.Vector3(rand(-0.6, 0.6), 0.5, rand(-0.6, 0.6)))
         )
-        this.netAnim = null
       }
     }
   }
@@ -3135,17 +3270,47 @@ export class FishingGame {
   // ==================== 免费 3D 资产加载 ====================
   async loadAssets() {
     const loader = new GLTFLoader()
-    // 小船改用程序化木渔船（boat.js）。外部 GLB 划艇的 colormap 贴图一旦丢失
-    // 就只剩一块纯蓝灰的块状体，在镜头里像个“蓝色团块”，观感远不如手工木船。
+    // 每个模型独立加载，贴图缺失时保留对应的原外形。
     /* 资源路径统一用 BASE_URL 拼接：托管平台可能把作品放在子路径下，
      * 写死 '/models/' 会导致 404。vite 的 base 已设为 './'。 */
     const modelBase = `${import.meta.env.BASE_URL}models/`
-    try {
-      await this.ocean.loadEnvironment(loader, modelBase)
-    } catch (e) {
+    const upgrades = ['rowboat', 'clownfish', 'sea-turtle'].map(async name => {
+      try {
+        const { scene } = await loader.loadAsync(`${modelBase}${name}.glb`)
+        if (name === 'rowboat') {
+          this.boat.setShipModel(scene)
+        } else {
+          const model = scene.getObjectByProperty('isMesh', true)
+          if (!model?.material.map || !model.material.roughnessMap || !model.morphTargetInfluences?.length) {
+            throw new Error('生物贴图或形变数据缺失')
+          }
+          const clown = name === 'clownfish'
+          model.scale.setScalar(clown ? 1.75 / 0.11 : 2.3 / 1.2)
+          model.position.y = -model.scale.y * (clown ? 0.032 : 0.28)
+          if (clown) {
+            Fish.clownModel = model
+            for (const fish of this.fish) fish.useClownModel()
+          } else {
+            for (const turtle of this.turtles) turtle.useTurtleModel(model)
+          }
+        }
+        this.redrawPaused = true
+      } catch (error) {
+        console.warn(`保留原模型 ${name}`, error)
+      }
+    })
+    const environment = this.ocean.loadEnvironment(loader, modelBase).catch(e => {
       console.warn('环境模型加载失败，保留程序化环境:', e)
+    })
+    // 可捕获的大白鲨与巡游的礁鲨是两种独立对象。
+    for (const { id } of FISH_TYPES) {
+      if (id === 'clown') continue
+      const file = id === 'shark' ? 'great-white-shark' : id
+      upgrades.push(loader.loadAsync(`${modelBase}coast/${file}.glb`).then(gltf => {
+        Fish.registerCoastModel(id, gltf, this.fish)
+        this.redrawPaused = true
+      }).catch(error => console.warn(`保留原鱼类模型 ${id}`, error)))
     }
-    // 鲨鱼：换成带骨骼动画的真实模型（CC0），程序化外形只作兜底
     try {
       const gltf = await loader.loadAsync(`${modelBase}shark.glb`)
       for (const sh of this.sharks) sh.useModel(gltf)
@@ -3153,6 +3318,7 @@ export class FishingGame {
     } catch (e) {
       console.warn('鲨鱼模型加载失败，保留程序化外形:', e)
     }
+    await Promise.all([environment, ...upgrades])
     // 异步模型（礁石、鲨鱼）进来后再补一遍着色器
     installObjectShaders(this.scene)
     const total = { materials: 0, kinds: {} }
