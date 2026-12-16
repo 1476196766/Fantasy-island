@@ -707,7 +707,7 @@ onBeforeUnmount(() => {
       <div class="hud-right">
         <div class="op-hint" v-if="phase === 'playing' && !shopOpen && !gameOver">
           <strong>{{ objective }}</strong>
-          <span>WASD 移动 · Shift 加速 · Esc 暂停与操作说明</span>
+          <span>WASD 移动 · Shift 加速 · 按住鼠标中键转视角 · Esc 暂停与操作说明</span>
         </div>
         <div v-if="baitActive" class="cooldown bait">🍤 鱼饵剩余 {{ Math.ceil(baitTimeLeft) }}s</div>
       </div>
@@ -1082,8 +1082,8 @@ onBeforeUnmount(() => {
             </div>
             <label class="sound-setting">音量 <input type="range" min="0" max="100" v-model.number="volume"> {{ volume }}%</label>
             <label class="shake-setting"><input type="checkbox" v-model="shakeEnabled"> 画面震动</label>
-            <p v-if="mermaidRealm">WASD 移动 · Shift 加速 · Tab 潜水<br>Q 上浮 · E 下潜 · 按住空格拾取，单按开门</p>
-            <p v-else>WASD 移动 · Shift 加速 · 右键转视角<br>空格捕鱼 · 1–6 换渔具 · Z 投饵<br>上岛后按 Tab 切视角，靠近渔具摊时打开商店</p>
+            <p v-if="mermaidRealm">WASD 移动 · Shift 加速 · 按住鼠标中键转视角 · Tab 潜水<br>Q 上浮 · E 下潜 · 按住空格拾取，单按开门</p>
+            <p v-else>WASD 移动 · Shift 加速 · 按住鼠标中键转视角<br>空格捕鱼 · 1–6 换渔具 · Z 投饵<br>上岛后按 Tab 切视角，靠近渔具摊时打开商店</p>
             <details class="model-credits">
               <summary>模型来源与鱼类原型</summary>
               <p>海滩道具、椰树、螃蟹、木船、小丑鱼、海龟与大白鲨来自 Grab3D（CC0）。海滨商店、别墅与彩色珊瑚使用本项目自制模型。</p>
