@@ -186,6 +186,12 @@ export class MermaidKingdom {
     this.missionDone = false
     this.cardVisible = false
 
+    // ---- 联机好友化身（互助模式一起进王国时显示对方） ----
+    this.remoteAvatar = null
+    this.remoteTarget = null
+    this.remoteCur = null
+    this.remoteShow = false
+
     // ---- 玩家（人鱼） ----
     this.player = null
     this.pos = new THREE.Vector3(KINGDOM.island.x, ISLAND_TOP, KINGDOM.island.z)
@@ -1755,6 +1761,12 @@ export class MermaidKingdom {
     const oldDiver = this.player
     this.heroRoot = hero.root
     this.heroAnim = hero
+    // 主角模型换了：好友化身下一帧按新模型重建
+    if (this.remoteAvatar) {
+      this.scene.remove(this.remoteAvatar.root)
+      this.remoteAvatar = null
+      this.remoteCur = null
+    }
     this.buildPlayer()
     const oldPrincess = this.princess.root
     this.buildPrincess(this.cage, this.cage.scale.x, this.princessHome.y)
@@ -2058,12 +2070,124 @@ export class MermaidKingdom {
   }
 
   // ============================================================
+  //  联机：好友化身
+  // ============================================================
+  /** 本端当前显示中的化身位置 / 朝向，交给联机层发给好友 */
+  netPose() {
+    const useHuman = this.human && this.human.visible && (this.phase === 'intro' || this.phase === 'card' || this.phase === 'ready')
+    if (useHuman) {
+      return { x: this.human.position.x, y: this.human.position.y, z: this.human.position.z, ry: this.human.rotation.y, mode: 0 }
+    }
+    const p = this.player
+    if (!p) return null
+    return { x: p.position.x, y: p.position.y, z: p.position.z, ry: p.rotation.y, mode: 1 }
+  }
+
+  /** 联机：两位玩家同时进入王国时左右错开出生点，避免模型完全重叠 */
+  offsetSpawn(dx = 0, dz = 0) {
+    if (!dx && !dz) return
+    this.pos.x += dx
+    this.pos.z += dz
+    const y = sandHeight(this.pos)
+    if (this.human) {
+      this.human.position.x += dx
+      this.human.position.z += dz
+      this.human.position.y = y + 0.005
+    }
+    if (this.player) {
+      this.player.position.x = this.pos.x
+      this.player.position.z = this.pos.z
+      this.player.position.y = this.pos.y - P_Y_OFF
+    }
+    this.camera.position.x += dx
+    this.camera.position.z += dz
+  }
+
+  setRemotePresence(on) {
+    this.remoteShow = !!on
+    if (!this.remoteShow) {
+      if (this.remoteAvatar) this.remoteAvatar.root.visible = false
+      this.remoteCur = null
+    }
+  }
+
+  setRemotePose(p) {
+    if (!p) return
+    this.remoteTarget = { x: +p.x || 0, y: +p.y || 0, z: +p.z || 0, ry: +p.ry || 0, mode: p.mode | 0 }
+    this.remoteShow = true
+  }
+
+  ensureRemoteAvatar() {
+    if (this.remoteAvatar) return this.remoteAvatar
+    const source = this.heroRoot || createAnimeGirl().group
+    const root = new THREE.Group()
+    root.visible = false
+    // 水下形态：人鱼（潜水员）
+    const diver = createDiver(source, { height: PLAYER_H })
+    diver.root.visible = false
+    // 水上 / 岛上形态：人形
+    const human = skeletonClone(source)
+    human.position.set(0, 0, 0)
+    human.rotation.set(0, 0, 0)
+    human.updateMatrixWorld(true)
+    const bounds = new THREE.Box3().setFromObject(human, true)
+    const hs = PLAYER_H / Math.max(0.001, bounds.max.y - bounds.min.y)
+    human.scale.multiplyScalar(hs)
+    const hwrap = new THREE.Group()
+    hwrap.add(human)
+    hwrap.updateMatrixWorld(true)
+    const box = new THREE.Box3().setFromObject(human, true)
+    if (Number.isFinite(box.min.y) && Number.isFinite(box.max.y)) human.position.y -= box.min.y
+    hwrap.visible = false
+    root.add(diver.root, hwrap)
+    this.scene.add(root)
+    this.remoteAvatar = { root, diver, human: hwrap, mode: -1 }
+    this.remoteCur = null
+    return this.remoteAvatar
+  }
+
+  updateRemoteAvatar(dt) {
+    if (this.remoteShow && !this.remoteAvatar) this.ensureRemoteAvatar()
+    const av = this.remoteAvatar
+    const tg = this.remoteTarget
+    if (!av) return
+    const show = this.remoteShow && !!tg
+    av.root.visible = show
+    if (!show) return
+    if (!this.remoteCur) this.remoteCur = { x: tg.x, y: tg.y, z: tg.z, ry: tg.ry }
+    const c = this.remoteCur
+    const k = 1 - Math.exp(-dt * 9)
+    c.x += (tg.x - c.x) * k
+    c.y += (tg.y - c.y) * k
+    c.z += (tg.z - c.z) * k
+    let dy = tg.ry - c.ry
+    while (dy > Math.PI) dy -= Math.PI * 2
+    while (dy < -Math.PI) dy += Math.PI * 2
+    c.ry += dy * (1 - Math.exp(-dt * 10))
+    const mode = tg.mode === 0 ? 0 : 1
+    if (mode !== av.mode) {
+      av.mode = mode
+      av.diver.root.visible = mode === 1
+      av.human.visible = mode === 0
+    }
+    if (mode === 1) {
+      av.diver.root.position.set(c.x, c.y, c.z)
+      av.diver.root.rotation.y = c.ry
+      av.diver.update(dt, this.t || 0, { moving: true, speed: 5, turn: 0 })
+    } else {
+      av.human.position.set(c.x, c.y, c.z)
+      av.human.rotation.y = c.ry
+    }
+  }
+
+  // ============================================================
   //  每帧更新
   // ============================================================
   update(dt, t) {
     this.t = t
     this.solids.refresh(this)
     this.updatePlayer(dt, t)
+    this.updateRemoteAvatar(dt)
     this.updateCamera(dt)
     this.updateCameraFog(dt)
     this.updateJewels(dt, t)

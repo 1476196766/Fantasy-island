@@ -411,6 +411,11 @@ export class FishingGame {
     this.boatPos = new THREE.Vector3(0, 0, 0)
     this.boatYaw = 0
     this.boatSpeed = 0
+    // ----- 联机好友的小船（收到房间同步后创建） -----
+    this.remoteBoat = null
+    this.remotePose = null
+    this.remoteLabel = null
+    this._shipModel = null
 
     // ----- 捕鱼范围指示圈 -----
     // 旧版是一整圈不透明的薄荷绿圆环，铺在水面上像一滩绿水；
@@ -838,6 +843,7 @@ export class FishingGame {
           this.updateMystic(dt, t)
           this.updateCamera(dt)
           if (!this.enteringMystic) this.boat.update(t, dt)
+          this.updateRemoteBoat(dt, t)
           this.updateParticles(dt)
           // 专属着色器：涟漪推进（贴着实时海面走）+ 同步光照/相机
           if (this.fishingFX) {
@@ -853,6 +859,7 @@ export class FishingGame {
       }
       // ---- 人鱼王国：独立的场景与镜头，仍然走同一个后期管线 ----
       if (this.mermaidRealm && this.kingdom) {
+        if (this.remoteBoat) this.remoteBoat.group.visible = false
         try {
           if (!this.kingdom.heroRoot) {
             const hero = this.boat.getHero?.()
@@ -1111,7 +1118,7 @@ export class FishingGame {
       if (!safe) {
         // 渔具价格拉高之后，「全部归零」等于抹掉几个小时，改成掉一半金币、渔具保留
         const lost = Math.round(Math.max(0, this.state.gold) * 0.5)
-        this.state.gold = Math.max(0, this.state.gold - lost)
+        this.addGold(-lost, 'night', { lost })
         this.hooks.onNightPenalty?.({ lost })
         this.hooks.shake?.()
         this.hooks.onDayTime?.({ cycle: k, stage, secondsToNight: 0 })
@@ -1436,6 +1443,14 @@ export class FishingGame {
     this.landed = false
     this.firstPerson = false
     this.followTarget.copy(this.boatPos)
+    // 联机：重置时先隐藏好友的船，等新位置同步到达后再显示
+    if (this.remoteBoat) {
+      this.remoteBoat.group.visible = false
+      this.remoteBoat.group.scale.setScalar(1)
+      this.remoteBoat.group.rotation.set(0, 0, 0)
+    }
+    this.remotePose = null
+    this._mysticWaitHint = 0
     this.camYaw = Math.PI
     this.camPitch = 0.68
     this.camDist = 18
@@ -1477,6 +1492,7 @@ export class FishingGame {
 
   dispose() {
     cancelAnimationFrame(this.rafId)
+    this.removeRemotePlayer()
     window.removeEventListener('keydown', this.onKeyDown)
     window.removeEventListener('keyup', this.onKeyUp)
     window.removeEventListener('resize', this.onResize)
@@ -1721,7 +1737,9 @@ export class FishingGame {
     const dz = p.z - MYSTIC.z
     const d = Math.hypot(dx, dz)
 
-    if (!this.state.capsule) {
+    // 竞争模式：只有胜者才能开启；败者即使集齐渔具也仍被迷雾挡住
+    const unlocked = this.state.capsule && (this.hooks.canUnlockMystic ? this.hooks.canUnlockMystic() !== false : true)
+    if (!unlocked) {
       // ---------- 未解锁：迷雾挡路 ----------
       if (!this.landed && d < MYSTIC.r + 14) {
         const k = (MYSTIC.r + 14) / (d || 0.001)
@@ -1754,8 +1772,36 @@ export class FishingGame {
 
     // ---------- 已开启：驶入漩涡 ----------
     if (!this.landed && d < MYSTIC.enterR) {
+      // 联机互助：要等队友也靠近漩涡，两个人一起驶入
+      if (this.hooks.canEnterMystic && !this.hooks.canEnterMystic()) {
+        const k = (MYSTIC.enterR + 2.5) / (d || 0.001)
+        this.boatPos.x = MYSTIC.x + dx * k
+        this.boatPos.z = MYSTIC.z + dz * k
+        this.boatSpeed = Math.min(this.boatSpeed, 0.8)
+        this._mysticWaitHint = (this._mysticWaitHint ?? 0) - dt
+        if (this._mysticWaitHint <= 0) {
+          this._mysticWaitHint = 3
+          this.hooks.onMysticWait?.()
+        }
+        return
+      }
       this.startMysticEnter()
     }
+  }
+
+  /** 联机：队友替本端开启了神秘海域（由房主广播） */
+  openMysticFromNet() {
+    if (this.state.mysticOpen) return
+    this.mysticPromptOpen = false
+    this.state.mysticOpen = true
+    this.mystic.open?.()
+    this.setControlLock(false)
+  }
+
+  /** 联机互助：两位玩家都靠近漩涡后，重置提示冷却让引擎重新弹出确认框 */
+  resetMysticPrompt() {
+    if (this.state.mysticOpen || this.mysticPromptOpen) return
+    this.mysticPromptCd = 0
   }
 
   /** 玩家在弹窗里选了「是」 */
@@ -2741,7 +2787,7 @@ export class FishingGame {
         const dSh = Math.hypot(sh.pos.x - this.boatPos.x, sh.pos.z - this.boatPos.z)
         if (dSh < 5.5) {
           this.sharkCooldown = 3.5   // 冷却，避免连续扣
-          this.state.gold -= 200     // 金币不足会变成负数，靠捕鱼赚回
+          this.addGold(-200, 'penalty', { label: '鲨鱼' })
           this.hooks.toast('🦈 被鲨鱼撞到！扣除 200 金币', 'danger')
           this.hooks.onDamage?.(200)
           this.spawnSharkHit(this.boatPos.x, this.boatPos.z)
@@ -2758,7 +2804,7 @@ export class FishingGame {
         const dEl = Math.hypot(el.pos.x - this.boatPos.x, el.pos.z - this.boatPos.z)
         if (dEl < 5.0) {
           this.eelCooldown = 3.5
-          this.state.gold -= 100
+          this.addGold(-100, 'penalty', { label: '电鳗' })
           this.hooks.toast('⚡ 被电鳗电到！扣除 100 金币', 'danger')
           this.hooks.onDamage?.(100)
           this.spawnSharkHit(this.boatPos.x, this.boatPos.z, 0x5fd0ff)
@@ -2913,9 +2959,8 @@ export class FishingGame {
       largest = Math.max(largest, info.size || 1)
       names.add(info.name)
     }
-    this.state.gold += gold
-    this.state.fishCount += fish.length
     const name = names.size === 1 ? names.values().next().value : `${names.size} 种海货`
+    this.addGold(gold, 'catch', { count: fish.length, name })
     this.hooks.onCatch({ name, size: largest, count: fish.length, price: gold }, gold, kind)
   }
 
@@ -3267,9 +3312,14 @@ export class FishingGame {
   }
 
   // ==================== 商店升级（单线渔具） ====================
-  buyUpgrade() {
+  /**
+   * 联机互助：由房主统一扣除共享金币并升级全队渔具。
+   * 不检查「是否站在商店门口」（购买请求来自队友，由请求方在商店旁校验），
+   * silent = true 时不弹拼图/胶囊演出，由联机界面统一提示。
+   */
+  buyUpgrade(opts = {}) {
     // 兜底：不在商店跟前一律不许买（UI 已经挡了一层，这里防脚本/快捷键绕过）
-    if (!this.nearShop) return { ok: false, msg: '要走到商店门口才能购买（靠近渔具摊按 Tab）' }
+    if (!opts.shared && !this.nearShop) return { ok: false, msg: '要走到商店门口才能购买（靠近渔具摊按 Tab）' }
     const lv = this.state.toolLevel
     const next = TOOL_LEVELS[lv + 1]
     if (!next) return { ok: false, msg: '已经升到最高等级' }
@@ -3280,12 +3330,159 @@ export class FishingGame {
     // ---- 时光胶囊：每升一级得到一枚拼图碎片 ----
     const total = MYSTIC.fragmentTotal
     this.state.fragments = Math.min(total, this.state.toolLevel)
-    this.hooks.onFragment?.({ index: this.state.fragments, total, toolName: next.name })
     if (this.state.fragments >= total && !this.state.capsule) {
       this.state.capsule = true
-      this.hooks.onCapsuleComplete?.()
+      if (!opts.silent) this.hooks.onCapsuleComplete?.()
     }
-    return { ok: true, msg: `${next.name} 已解锁！` }
+    if (!opts.silent) {
+      this.hooks.onFragment?.({ index: this.state.fragments, total, toolName: next.name })
+    }
+    this.hooks.onEconomyChanged?.('upgrade', -next.cost, { level: this.state.toolLevel, silent: !!opts.silent })
+    return { ok: true, msg: `${next.name} 已解锁！`, info: next }
+  }
+
+  /** 统一的金币变更入口：联机互助时好友端交给房主结算；其余照常本地修改 */
+  addGold(delta, reason = 'catch', meta = null) {
+    const d = Number(delta) || 0
+    if (this.hooks.onGoldDelta?.(d, reason, meta)) return
+    this.state.gold += d
+    if (reason === 'night') this.state.gold = Math.max(0, this.state.gold)
+    if (reason === 'catch' && meta?.count) this.state.fishCount += meta.count
+    this.hooks.onEconomyChanged?.(reason, d, meta)
+  }
+
+  // ==================== 联机：好友的小船 ====================
+  /** 联机对局开始（或好友加入）时创建好友的小船；重复调用只更新名字 */
+  setRemotePlayer(profile = {}) {
+    if (!profile || !profile.id) return
+    const name = String(profile.name || profile.id || '好友').slice(0, 12)
+    if (!this.remoteBoat) {
+      const boat = createBoat()
+      boat.group.visible = false
+      boat.setCinematic?.(false)
+      if (this._shipModel) {
+        try { boat.setShipModel(this._shipModel.clone(true)) } catch (e) { console.warn('好友木船模型附加失败', e) }
+      }
+      this.scene.add(boat.group)
+      this.remoteBoat = boat
+    }
+    this.remoteProfile = { id: String(profile.id), name }
+    if (!this.remoteLabel) this.remoteLabel = this.createRemoteLabel(name)
+    else this.drawRemoteLabel(name)
+    this.remoteShow = false
+    this.remotePose = null
+  }
+
+  /** 好友离开房间：只把船从场景拿走（模型材质与本地共用，不释放） */
+  removeRemotePlayer() {
+    if (this.remoteBoat) this.scene.remove(this.remoteBoat.group)
+    if (this.remoteLabel) this.scene.remove(this.remoteLabel.sprite)
+    this.remoteBoat = null
+    this.remoteLabel = null
+    this.remotePose = null
+    this.remoteShow = false
+  }
+
+  /** 好友在不在海面场景（进了人鱼王国 / 过场时隐藏他的小船） */
+  setRemoteRealm(show) {
+    this.remoteShow = !!show
+  }
+
+  createRemoteLabel(name) {
+    const canvas = document.createElement('canvas')
+    canvas.width = 512
+    canvas.height = 128
+    const tex = new THREE.CanvasTexture(canvas)
+    tex.colorSpace = THREE.SRGBColorSpace
+    const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, depthTest: false })
+    const sprite = new THREE.Sprite(mat)
+    sprite.scale.set(4.6, 1.15, 1)
+    sprite.renderOrder = 40
+    sprite.visible = false
+    this.scene.add(sprite)
+    const label = { canvas, tex, sprite, name: '' }
+    this.remoteLabel = label
+    this.drawRemoteLabel(name)
+    return label
+  }
+
+  drawRemoteLabel(name) {
+    const label = this.remoteLabel
+    if (!label) return
+    label.name = name || '好友'
+    const ctx = label.canvas.getContext('2d')
+    const W = label.canvas.width
+    const H = label.canvas.height
+    ctx.clearRect(0, 0, W, H)
+    const text = `🤝 ${label.name}`
+    ctx.font = 'bold 58px "Microsoft YaHei", "PingFang SC", sans-serif'
+    const tw = Math.min(W - 60, ctx.measureText(text).width)
+    const bw = Math.min(W - 16, tw + 72)
+    const x = (W - bw) / 2
+    const r = 34
+    ctx.beginPath()
+    ctx.moveTo(x + r, 20)
+    ctx.lineTo(x + bw - r, 20)
+    ctx.quadraticCurveTo(x + bw, 20, x + bw, 20 + r)
+    ctx.lineTo(x + bw, H - 20 - r)
+    ctx.quadraticCurveTo(x + bw, H - 20, x + bw - r, H - 20)
+    ctx.lineTo(x + r, H - 20)
+    ctx.quadraticCurveTo(x, H - 20, x, H - 20 - r)
+    ctx.lineTo(x, 20 + r)
+    ctx.quadraticCurveTo(x, 20, x + r, 20)
+    ctx.closePath()
+    ctx.fillStyle = 'rgba(6, 32, 60, 0.82)'
+    ctx.fill()
+    ctx.lineWidth = 5
+    ctx.strokeStyle = 'rgba(143, 227, 255, 0.92)'
+    ctx.stroke()
+    ctx.fillStyle = '#eafaff'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText(text, W / 2, H / 2 + 3, W - 48)
+    label.tex.needsUpdate = true
+  }
+
+  /** 收到好友位置：记下目标点，渲染时平滑追过去 */
+  setRemotePose(pose) {
+    if (!pose) return
+    if (!this.remotePose) {
+      this.remotePose = { x: pose.x, z: pose.z, yaw: pose.yaw, tx: pose.x, tz: pose.z, tyaw: pose.yaw, sp: pose.sp || 0 }
+    } else {
+      const p = this.remotePose
+      p.tx = pose.x
+      p.tz = pose.z
+      p.tyaw = pose.yaw
+      p.sp = pose.sp || 0
+    }
+  }
+
+  updateRemoteBoat(dt, t) {
+    const boat = this.remoteBoat
+    if (!boat) return
+    const show = this.remoteShow && !!this.remotePose && !this.mermaidRealm && !this.enteringMystic
+    boat.group.visible = show
+    if (this.remoteLabel) this.remoteLabel.sprite.visible = show
+    if (!show) return
+    const p = this.remotePose
+    const k = 1 - Math.exp(-dt * 7)
+    p.x += (p.tx - p.x) * k
+    p.z += (p.tz - p.z) * k
+    let dy = p.tyaw - p.yaw
+    while (dy > Math.PI) dy -= Math.PI * 2
+    while (dy < -Math.PI) dy += Math.PI * 2
+    p.yaw += dy * (1 - Math.exp(-dt * 9))
+    const bob = Math.sin(t * 1.45 + p.x * 0.33) * 0.09
+    boat.group.position.set(p.x, OCEAN.seaLevel + bob, p.z)
+    boat.group.rotation.set(
+      Math.sin(t * 1.15 + p.z * 0.21) * 0.045,
+      p.yaw,
+      Math.sin(t * 0.95 + p.x * 0.19) * 0.055
+    )
+    boat.update?.(t, dt)
+    if (this.remoteLabel) {
+      this.remoteLabel.sprite.position.set(p.x, OCEAN.seaLevel + 3.6 + bob, p.z)
+    }
   }
 
   // ==================== 免费 3D 资产加载 ====================
@@ -3299,7 +3496,12 @@ export class FishingGame {
       try {
         const { scene } = await loader.loadAsync(`${modelBase}${name}.glb`)
         if (name === 'rowboat') {
+          this._shipModel = scene
           this.boat.setShipModel(scene)
+          // 如果好友先一步进房、木船模型还没加载完，补挂到好友的船上
+          if (this.remoteBoat) {
+            try { this.remoteBoat.setShipModel(scene.clone(true)) } catch (e) { console.warn('好友木船模型附加失败', e) }
+          }
         } else {
           const model = scene.getObjectByProperty('isMesh', true)
           if (!model?.material.map || !model.material.roughnessMap || !model.morphTargetInfluences?.length) {

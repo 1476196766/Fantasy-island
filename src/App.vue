@@ -13,11 +13,31 @@ import { TOOL_LEVELS, MYSTIC } from './game/config.js'
 import CapsulePuzzle from './components/CapsulePuzzle.vue'
 import StartScene from './components/StartScene.vue'
 import MermaidRealm from './components/MermaidRealm.vue'
+import MultiplayerLobby from './components/MultiplayerLobby.vue'
+import { createMultiplayerClient } from './game/multiplayer.js'
 
 const canvasRef = ref(null)
 const phase = ref('menu') // menu=开始界面 playing=游戏中 paused=暂停
 const shopOpen = ref(false)
 const nearShopTip = ref(false) // 玩家靠近岛上商店
+
+// ---------- 联机（好友房间） ----------
+const mp = reactive({
+  open: false,        // 大厅弹窗是否打开
+  id: '',             // 自己的 ID
+  code: '',           // 6 位房间号
+  role: '',           // '' | 'host' 房主 | 'guest' 好友
+  mode: 'coop',       // 'coop' 互助 | 'race' 竞争
+  partner: null,      // 好友 { id, name }
+  connected: false,
+  started: false,     // 联机对局进行中
+  busy: false,
+  error: '',
+  raceLost: false,    // 竞争模式：已经输掉本局（关掉结算面板后仍记得，败者不能开漩涡）
+})
+const raceResult = ref(null)     // 竞争模式结算 { winner, winnerName, isWinner }
+const racePending = ref(null)    // 等演出结束后再弹出的结算
+const partnerEcon = reactive({ gold: 0, toolLevel: 0, alive: false }) // 竞争模式里好友的进度（HUD 展示）
 
 // 游戏状态（engine 直接读写）
 const state = reactive({
@@ -325,6 +345,19 @@ const qualityOptions = { eco: '节能', balanced: '均衡', high: '高清' }
 const upgradeGap = computed(() => Math.max(0, (toolNext.value?.cost ?? 0) - state.gold))
 const objective = computed(() => {
   if (tsunamiWarn.value > 0 || nightWarning.value > 0) return '尽快回家，进入院子避险'
+  if (mp.started && mp.mode === 'race') {
+    if (raceResult.value?.isWinner) return '你已获胜！驶向迷雾中的时空漩涡，进入人鱼王国'
+    if (raceResult.value || mp.raceLost) {
+      if (!raceResult.value) return '好友已赢得比赛；可继续捕鱼，或在暂停菜单选“两人重开本局”'
+      return '好友已换齐全部渔具，可打开暂停菜单选择“再来一局”'
+    }
+    if (!toolNext.value) return '你已换齐全部渔具！'
+    return `比好友先换齐全部渔具：${toolNext.value.name} · ${upgradeGap.value ? `还差 ${upgradeGap.value} 金币` : nearShopTip.value ? '按 Tab 升级' : '金币已够，去渔具摊升级'}`
+  }
+  if (mp.started && mp.mode === 'coop') {
+    if (state.mysticOpen) return '和好友一起把船开到时空漩涡旁，两人一起驶入'
+    if (state.capsule) return '时光胶囊已集齐：和好友一起去漩涡开启神秘海域'
+  }
   if (state.mysticOpen) return '驶向迷雾中的时空隧道'
   if (state.capsule) return '查看时光胶囊，寻找隧道入口'
   if (!toolNext.value) return '查看时光胶囊拼图'
@@ -418,6 +451,20 @@ function buyUpgrade() {
   const nextLv = state.toolLevel + 1
   const nextInfo = TOOL_LEVELS[nextLv]
   if (!nextInfo) return
+  // 互助联机的好友：没有金币支配权，向房主申请用共享金币升级
+  if (mp.started && mp.mode === 'coop' && mp.role === 'guest') {
+    if (!nearShopTip.value) { showToast('要走到商店门口才能购买（靠近渔具摊按 Tab）', 'error'); return }
+    if (state.gold < nextInfo.cost) { showToast(`金币不足（需要 ${nextInfo.cost}）`, 'error'); return }
+    if (netBuyPending) { showToast('正在等待房主确认升级…', 'info'); return }
+    netBuyPending = true
+    sendNet({ t: 'buy' })
+    showToast('已向房主申请用共享金币升级…', 'info')
+    cancelUi(netBuyTimer)
+    netBuyTimer = scheduleUi(() => {
+      if (netBuyPending) { netBuyPending = false; showToast('房主暂时没有响应，请稍后再试', 'error') }
+    }, 5000)
+    return
+  }
   // 先立「演出中」的标记：engine 会同步回调 onFragment，不然拼图会抢在渔具卡片前面弹出来
   toolGainActive.value = true
   const res = game?.buyUpgrade()
@@ -507,7 +554,17 @@ function closeCinema() {
 
 // ---------- 神秘海域 ----------
 let lockedTimer = 0
+let lastRaceLockedToast = 0
 function onMysticLocked() {
+  // 竞争模式败者：不是没集齐胶囊，而是漩涡只归先换齐渔具的胜者
+  if (mp.started && mp.mode === 'race' && (raceResult.value || racePending.value) && !(raceResult.value || racePending.value).isWinner) {
+    const now = Date.now()
+    if (now - lastRaceLockedToast > 3500) {
+      lastRaceLockedToast = now
+      showToast('🏁 好友已先换齐全部渔具并赢得比赛，时空漩涡只由胜者开启', 'info')
+    }
+    return
+  }
   mysticLocked.value = true
   cancelUi(lockedTimer)
   lockedTimer = scheduleUi(() => (mysticLocked.value = false), 3200)
@@ -522,6 +579,8 @@ function acceptMystic() {
   mysticDialog.value = false
   game?.confirmOpenMystic()
   game?.setControlLock(false)
+  // 互助联机：一个人点了「是」，两位玩家的海域一起开启
+  if (mp.started && mp.mode === 'coop') sendNet({ t: 'mystic', action: 'open' })
 }
 
 function declineMystic() {
@@ -537,6 +596,11 @@ function onEnteringMystic() {
 function onMermaidRealm() {
   enteringMystic.value = false
   mermaidRealm.value = true
+  // 联机一起进王国：房主在左、好友在右错开约 1.9 米站立，避免两个角色叠在一起
+  if (mp.started && game?.kingdom) {
+    game.kingdom.offsetSpawn(mp.role === 'guest' ? 0.95 : -0.95, 0)
+  }
+  if (mp.started) sendPoseNow()
 }
 
 /**
@@ -544,12 +608,14 @@ function onMermaidRealm() {
  * 金币、钥匙碎片（jewelFragments）、钥匙（jewelKey）、已救出进度都保留不重置。
  */
 function onRealmExitKeepProgress() {
+  const wasRealm = mermaidRealm.value
   mermaidRealm.value = false
   realmDialogue.value = { active: false, lines: [], index: 0, kind: '' }
   realmCard.value = false
   realmHint.value = ''
   realmPickup.value = null
   realmPhase.value = ''
+  if (wasRealm && mp.started) sendPoseNow()
 }
 
 function leaveMermaid() {
@@ -563,6 +629,7 @@ function leaveMermaid() {
   jewelFragments.value = 0
   realmPhase.value = ''
   game?.returnFromMermaid()
+  if (mp.started) sendPoseNow()
 }
 
 /** 打开拼图进度面板（左侧「胶囊」按钮） */
@@ -595,6 +662,586 @@ function mrBubbleStyle(i) {
   }
 }
 
+// ==================== 联机：大厅 / 同步 / 结算 ====================
+let mpClient = null
+let roomAttempt = 0            // 创建/加入的尝试编号：离开大厅后忽略过期的连接结果
+let netAccum = 0
+let lastWaitToast = 0
+let lastRematchAt = 0
+let netBuyPending = false      // 互助好友：升级请求等待房主确认
+let netBuyTimer = 0
+let pendingUpgradeBy = null    // 房主代好友升级时，用于把 upgraded 消息记到好友名下
+const partnerPose = { x: 0, z: 0, yaw: 0, sp: 0, at: 0, realm: 0, initialized: false }
+
+const NET_ERR = {
+  CODE_TAKEN: '这个 6 位房间号已被占用，请换一个数字再创建',
+  NO_ROOM: '没找到这个房间：请确认 6 位房间号和好友屏幕上的一致',
+  ROOM_FULL: '这个房间已经满了（最多 2 位玩家）',
+  ROOM_CLOSED: '房间已经关闭，请重新创建',
+  NET_TIMEOUT: '连接联机服务超时，请检查网络后再试',
+  NET_ERROR: '连接联机服务失败，请检查网络后再试',
+}
+function netErrText(e) {
+  const key = e?.message || ''
+  return NET_ERR[key] || `联机失败（${key || '未知错误'}），请稍后重试`
+}
+function saveNetId(id) {
+  try { localStorage.setItem('fi-net-id', id) } catch { /* 本地存储不可用时忽略 */ }
+}
+function clearMpError() {
+  if (mp.error) mp.error = ''
+}
+function openLobby() {
+  ensureMpClient()
+  mp.open = true
+  mp.error = ''
+  mp.busy = false
+  if (!mp.id) {
+    try { mp.id = localStorage.getItem('fi-net-id') || '' } catch { /* 忽略 */ }
+  }
+}
+function closeLobby() {
+  if (mp.busy) return
+  mp.open = false
+  mp.error = ''
+}
+function ensureMpClient() {
+  if (mpClient) return mpClient
+  mpClient = createMultiplayerClient({
+    onRoom: onNetRoom,
+    onStart: (info) => onNetStart(info?.mode),
+    onPeerLeft: onNetPeerLeft,
+    onMessage: onNetMessage,
+    onError: (type) => console.warn('[net] 信令错误:', type),
+  })
+  return mpClient
+}
+function sendNet(msg) {
+  if (!mpClient || !mp.started) return false
+  return mpClient.send(msg)
+}
+
+// ---------- 房间流程 ----------
+function onNetRoom(info) {
+  if (!info) return
+  mp.code = info.code || mp.code
+  mp.mode = info.mode === 'race' ? 'race' : 'coop'
+  mp.started = !!info.started
+  const other = mp.role === 'host' ? info.guest : info.host
+  mp.partner = other && other.id ? { id: other.id, name: other.name || other.id } : null
+  mp.connected = !!mp.partner
+}
+
+/** 联机信令偶发网络抖动（Failed to fetch 等）时自动重试一次，避免用户第一次点就失败 */
+async function netRetry(fn) {
+  try {
+    return await fn()
+  } catch (e) {
+    if (e?.message === 'NET_ERROR' || e?.message === 'NET_TIMEOUT') {
+      await new Promise((r) => setTimeout(r, 700))
+      return await fn()
+    }
+    throw e
+  }
+}
+
+async function createNetRoom({ code, id }) {
+  if (!id) { mp.error = '先给自己起个 ID 吧'; return }
+  if (!/^\d{6}$/.test(code)) { mp.error = '房间号必须是 6 位数字'; return }
+  mp.id = id
+  saveNetId(id)
+  mp.error = ''
+  mp.busy = true
+  mp.role = 'host'
+  mp.code = code
+  mp.mode = 'coop'
+  mp.partner = null
+  mp.connected = false
+  mp.started = false
+  const attempt = ++roomAttempt
+  try {
+    await netRetry(() => ensureMpClient().host(code, { id, name: id }, 'coop'))
+    if (attempt !== roomAttempt) return
+    mp.busy = false
+  } catch (e) {
+    if (attempt !== roomAttempt) return
+    mp.busy = false
+    mp.role = ''; mp.code = ''; mp.partner = null; mp.connected = false
+    mp.error = netErrText(e)
+  }
+}
+
+async function joinNetRoom({ code, id }) {
+  if (!id) { mp.error = '先给自己起个 ID 吧'; return }
+  if (!/^\d{6}$/.test(code)) { mp.error = '房间号必须是 6 位数字'; return }
+  mp.id = id
+  saveNetId(id)
+  mp.error = ''
+  mp.busy = true
+  mp.role = 'guest'
+  mp.code = code
+  mp.partner = null
+  mp.connected = false
+  mp.started = false
+  const attempt = ++roomAttempt
+  try {
+    await netRetry(() => ensureMpClient().join(code, { id, name: id }))
+    if (attempt !== roomAttempt) return
+    mp.busy = false
+  } catch (e) {
+    if (attempt !== roomAttempt) return
+    mp.busy = false
+    mp.role = ''; mp.code = ''; mp.partner = null; mp.connected = false
+    mp.error = netErrText(e)
+  }
+}
+
+function setRoomMode(mode) {
+  if (mp.role !== 'host' || !mpClient) return
+  mpClient.setMode(mode === 'race' ? 'race' : 'coop')
+}
+
+function startNetMatch() {
+  if (mp.role !== 'host' || !mpClient) return
+  if (!mp.partner) { mp.error = '等好友加入房间后再开始'; return }
+  mpClient.startMatch()
+  beginNetMatch(mpClient.mode)
+}
+
+function onNetStart(mode) {
+  if (mp.role !== 'guest') return
+  beginNetMatch(mode || mpClient?.mode || 'coop')
+}
+
+function beginNetMatch(mode) {
+  mp.mode = mode === 'race' ? 'race' : 'coop'
+  mp.started = true
+  mp.open = false
+  mp.error = ''
+  mp.busy = false
+  mp.raceLost = false
+  raceResult.value = null
+  racePending.value = null
+  netBuyPending = false
+  partnerEcon.gold = 0
+  partnerEcon.toolLevel = 0
+  partnerEcon.alive = false
+  partnerPose.initialized = false
+  partnerPose.at = 0
+  // 重置本局并直接进入游戏（与单机“重新开始”同一套复位）；两人左右错开出生，避免小船重叠
+  restart()
+  applyNetSpawn()
+  if (mp.partner) game?.setRemotePlayer({ id: mp.partner.id, name: mp.partner.name })
+  game?.setRemoteRealm(true)
+  netAccum = 0
+  sendEcon()
+  showToast(mp.mode === 'coop'
+    ? '🤝 互助模式：金币共享，两人一起捕鱼、一起打开时空漩涡！'
+    : '🏁 竞争模式：比谁先换齐全部渔具、打开时空漩涡！', 'success')
+}
+
+function applyNetSpawn() {
+  if (!game || !mp.started) return
+  // 房主在左、好友在右，相隔约 5 米：开局就能看到两人的小船，不会叠在一起
+  const off = mp.role === 'guest' ? 2.6 : -2.6
+  game.boatPos.x = off
+  if (game.followTarget) {
+    game.followTarget.x = off
+    game.followTarget.z = game.boatPos.z
+  }
+}
+
+function resetMpLobby() {
+  mp.role = ''
+  mp.code = ''
+  mp.partner = null
+  mp.connected = false
+  mp.started = false
+  mp.busy = false
+  mp.error = ''
+  mp.raceLost = false
+  netBuyPending = false
+  cancelUi(netBuyTimer)
+  partnerPose.initialized = false
+  partnerPose.at = 0
+  partnerEcon.gold = 0
+  partnerEcon.toolLevel = 0
+  partnerEcon.alive = false
+}
+
+/** 大厅里点“离开房间 / 关闭” */
+function onLobbyLeave() {
+  const wasStarted = mp.started
+  leaveNetSession()
+  if (!wasStarted) mp.open = false
+}
+
+/** 彻底离开联机：通知对面、拆掉好友的小船，回到开始界面（本局进度按暂停保留） */
+function leaveNetSession() {
+  roomAttempt++
+  try { mpClient?.leave() } catch { /* 忽略 */ }
+  const wasStarted = mp.started
+  resetMpLobby()
+  raceResult.value = null
+  racePending.value = null
+  game?.removeRemotePlayer()
+  game?.kingdom?.setRemotePresence?.(false)
+  if (mp.open && !wasStarted) mp.open = false
+  if (wasStarted && (phase.value === 'paused' || phase.value === 'playing')) {
+    confirmRestart.value = false
+    phase.value = 'menu'
+    game?.setPaused(true)
+  }
+}
+
+function onNetPeerLeft(info = {}) {
+  const name = mp.partner?.name || '好友'
+  const inMatch = mp.started || !!info.wasStarted || !!raceResult.value || !!racePending.value
+  if (inMatch) {
+    // 对局中好友掉线 / 离开：保留当前进度，转为单人继续
+    mp.started = false
+    mp.partner = null
+    mp.connected = false
+    mp.busy = false
+    raceResult.value = null
+    racePending.value = null
+    netBuyPending = false
+    cancelUi(netBuyTimer)
+    partnerPose.initialized = false
+    partnerPose.at = 0
+    if (mp.role !== 'host') { mp.role = ''; mp.code = '' }   // 好友端连接已销毁，避免残留旧大厅状态
+    game?.removeRemotePlayer()
+    game?.kingdom?.setRemotePresence?.(false)
+    showToast(`📴 ${name} 已离开，当前进度保留，已转为单人继续`, 'info')
+    return
+  }
+  if (info.wasHost) {
+    // 我是房主：房间还在，等新好友加入
+    mp.partner = null
+    mp.connected = false
+    mp.busy = false
+    showToast(`📴 ${name} 离开了房间，等待新的好友加入`, 'info')
+  } else {
+    // 我是好友：房主解散 / 断线
+    mp.started = false
+    mp.partner = null
+    mp.connected = false
+    mp.busy = false
+    mp.role = ''
+    mp.code = ''
+    mp.error = '房主已离开，房间已解散，请重新创建或加入房间'
+    mp.open = true
+  }
+}
+
+// ---------- 同步消息 ----------
+function sendEcon() {
+  if (!mp.started || !mpClient?.connected) return
+  mpClient.send({
+    t: 'econ',
+    by: mp.id,
+    gold: state.gold,
+    fishCount: state.fishCount,
+    toolLevel: state.toolLevel,
+    fragments: state.fragments,
+    capsule: !!state.capsule,
+    mysticOpen: !!state.mysticOpen,
+  })
+}
+
+function sendPose() {
+  if (!mp.started || !mpClient?.connected || !game) return
+  const msg = {
+    t: 'pose',
+    x: Math.round(game.boatPos.x * 100) / 100,
+    z: Math.round(game.boatPos.z * 100) / 100,
+    yaw: Math.round(game.boatYaw * 1000) / 1000,
+    sp: Math.round(game.boatSpeed * 100) / 100,
+    rm: 0,
+  }
+  if (game.mermaidRealm) {
+    msg.rm = 1
+    const kp = game.kingdom?.netPose?.()
+    if (kp) {
+      msg.kx = Math.round(kp.x * 100) / 100
+      msg.ky = Math.round(kp.y * 100) / 100
+      msg.kz = Math.round(kp.z * 100) / 100
+      msg.kr = Math.round(kp.ry * 1000) / 1000
+      msg.km = kp.mode
+    }
+  } else if (game.enteringMystic) {
+    msg.rm = 2
+  }
+  mpClient.send(msg)
+}
+function sendPoseNow() {
+  netAccum = 0
+  sendPose()
+}
+function netTick(dt) {
+  if (!mp.started || !mpClient?.connected) return
+  netAccum += dt
+  if (netAccum < 0.08) return
+  netAccum = 0
+  sendPose()
+}
+
+function onNetMessage(msg) {
+  if (!msg || !msg.t) return
+  switch (msg.t) {
+    case 'pose': onNetPose(msg); break
+    case 'econ': onNetEcon(msg); break
+    case 'gold': onNetGold(msg); break
+    case 'buy': onNetBuy(); break
+    case 'buy-denied':
+      netBuyPending = false
+      cancelUi(netBuyTimer)
+      showToast(msg.msg || '暂时无法升级', 'error')
+      break
+    case 'upgraded': onNetUpgraded(msg); break
+    case 'mystic': onNetMystic(msg); break
+    case 'win': onNetWin(msg); break
+    case 'rematch': resetNetRematch(); break
+    default: break
+  }
+}
+
+function onNetPose(msg) {
+  partnerPose.x = +msg.x || 0
+  partnerPose.z = +msg.z || 0
+  partnerPose.yaw = +msg.yaw || 0
+  partnerPose.sp = +msg.sp || 0
+  partnerPose.realm = msg.rm | 0
+  partnerPose.at = performance.now()
+  partnerPose.initialized = true
+  if (!game) return
+  game.setRemotePose({ x: partnerPose.x, z: partnerPose.z, yaw: partnerPose.yaw, sp: partnerPose.sp })
+  game.setRemoteRealm(partnerPose.realm === 0)
+  const k = game.kingdom
+  if (k) {
+    if (partnerPose.realm === 1 && msg.kx !== undefined) {
+      k.setRemotePose({ x: msg.kx, y: msg.ky, z: msg.kz, ry: msg.kr, mode: msg.km })
+      k.setRemotePresence(true)
+    } else {
+      k.setRemotePresence(false)
+    }
+  }
+}
+
+function onNetEcon(msg) {
+  if (!mp.started || msg.by === mp.id) return
+  if (mp.mode === 'coop') {
+    if (mp.role !== 'guest') return
+    const prevLv = state.toolLevel
+    state.gold = Number(msg.gold) || 0
+    state.fishCount = Number(msg.fishCount) || 0
+    state.toolLevel = Number(msg.toolLevel) || 0
+    state.fragments = Number(msg.fragments) || 0
+    state.capsule = !!msg.capsule
+    if (state.toolLevel > prevLv) state.activeTool = state.toolLevel
+    if (state.activeTool > state.toolLevel) state.activeTool = state.toolLevel
+    if (msg.mysticOpen && !state.mysticOpen) {
+      mysticDialog.value = false
+      game?.openMysticFromNet()
+      game?.setControlLock(false)
+    }
+  } else {
+    partnerEcon.gold = Number(msg.gold) || 0
+    partnerEcon.toolLevel = Number(msg.toolLevel) || 0
+    partnerEcon.alive = true
+  }
+}
+
+/** 互助：房主收到好友的渔获 / 罚款，统一记账后广播 */
+function onNetGold(msg) {
+  if (!(mp.started && mp.mode === 'coop' && mp.role === 'host')) return
+  const d = Math.round(Number(msg.d) || 0)
+  if (!d) return
+  const meta = { count: Number(msg.meta?.count) || 0, name: String(msg.meta?.name || '') }
+  game.addGold(d, msg.reason || 'catch', meta)
+  if (d > 0 && msg.reason === 'catch') {
+    showToast(`🤝 ${mp.partner?.name || '好友'} 捕到 ${meta.name || '海货'}，共享金币 +${d}`, 'success')
+  }
+}
+
+/** 互助：房主替好友用共享金币升级（好友已在自己那边的商店旁） */
+function onNetBuy() {
+  if (!(mp.started && mp.mode === 'coop' && mp.role === 'host')) return
+  const who = mp.partner?.name || mp.partner?.id || '好友'
+  pendingUpgradeBy = who
+  let res
+  try {
+    res = game.buyUpgrade({ shared: true, silent: true })
+  } finally {
+    pendingUpgradeBy = null
+  }
+  if (!res?.ok) {
+    sendNet({ t: 'buy-denied', msg: res?.msg || '暂时无法升级' })
+    return
+  }
+  showToast(`🤝 ${who} 用共享金币升级了「${res.info?.name || '渔具'}」`, 'success')
+  if (state.capsule && res.info?.level >= FRAG_TOTAL) {
+    scheduleUi(() => showToast('🧩 时光胶囊已集齐！和好友一起去神秘海域的漩涡吧', 'success'), 2200)
+  }
+}
+
+/** 升级回执：互助好友同步演出；竞争模式提示好友进度 */
+function onNetUpgraded(msg) {
+  if (!mp.started) return
+  if (mp.mode === 'coop') {
+    if (mp.role !== 'guest') return
+    netBuyPending = false
+    cancelUi(netBuyTimer)
+    const lv = Number(msg.level) || 0
+    const info = TOOL_LEVELS[lv]
+    if (!info) return
+    shopOpen.value = false
+    toolsOpen.value = false
+    toolGainActive.value = true
+    toolGained.value = {
+      ...info,
+      icon: toolIcon(lv),
+      prevRadius: (TOOL_LEVELS[lv - 1] || TOOL_LEVELS[0]).radius,
+    }
+    pendingFragment.value = { index: lv, total: FRAG_TOTAL, toolName: info.name }
+    if (lv >= FRAG_TOTAL) capsuleReadyToPlay = true
+    cancelUi(toolGainTimer)
+    toolGainTimer = scheduleUi(dismissToolGain, 1900)
+    return
+  }
+  if (msg.by && msg.by !== mp.id) {
+    showToast(`🏁 ${msg.byName || '好友'} 升级了「${msg.name}」`, 'info')
+  }
+}
+
+function onNetMystic(msg) {
+  if (msg.action !== 'open') return
+  if (!(mp.started && mp.mode === 'coop')) return
+  if (state.mysticOpen) return
+  mysticDialog.value = false
+  game?.openMysticFromNet()
+  game?.setControlLock(false)
+  showToast(`🌀 ${mp.partner?.name || '好友'} 开启了神秘海域，漩涡出现了！`, 'success')
+  if (mp.role === 'host') sendEcon()
+}
+
+function onNetWin(msg) {
+  if (!mp.started || mp.mode !== 'race') return
+  if (mp.raceLost || raceResult.value) return
+  if (racePending.value?.isWinner) return   // 自己先到线，等演出完弹自己的胜利结算
+  mp.raceLost = true
+  racePending.value = {
+    winner: msg.by || 'friend',
+    winnerName: msg.name || msg.by || '好友',
+    isWinner: false,
+  }
+}
+function syncRaceResult() {
+  if (!racePending.value || raceResult.value) return
+  if (toolGained.value || puzzleOpen.value || capsuleCinema.value || enteringMystic.value || mermaidRealm.value) return
+  raceResult.value = racePending.value
+  racePending.value = null
+}
+function requestRematch() {
+  raceResult.value = null
+  racePending.value = null
+  sendNet({ t: 'rematch' })
+  resetNetRematch()
+}
+function resetNetRematch() {
+  const now = performance.now()
+  if (now - lastRematchAt < 900) return
+  lastRematchAt = now
+  raceResult.value = null
+  racePending.value = null
+  mp.raceLost = false
+  netBuyPending = false
+  partnerEcon.gold = 0
+  partnerEcon.toolLevel = 0
+  partnerEcon.alive = false
+  restart()
+  applyNetSpawn()
+  if (mp.role === 'host') sendEcon()
+  showToast('🔄 新的一局开始！', 'info')
+}
+
+/** 暂停菜单里的「两人重开本局」：先回到海面再广播重开 */
+function rematchFromPause() {
+  if (phase.value === 'paused') {
+    phase.value = 'playing'
+    game?.setPaused(false)
+  }
+  requestRematch()
+}
+
+/** 引擎钩子：互助好友的一切金币变动都交给房主记账（返回 true 表示已接管） */
+function onNetGoldDelta(d, reason, meta) {
+  if (mp.started && mp.mode === 'coop' && mp.role === 'guest') {
+    if (d !== 0) sendNet({ t: 'gold', d, reason, meta: { count: meta?.count || 0, name: meta?.name || '' } })
+    return true
+  }
+  return false
+}
+
+/** 引擎钩子：本端金币 / 升级变化后同步 */
+function onNetEconomyChanged(reason, d, meta) {
+  if (!mp.started) return
+  if (mp.mode === 'coop') {
+    if (mp.role !== 'host') return
+    sendEcon()
+    if (reason === 'upgrade') {
+      const lv = state.toolLevel
+      sendNet({
+        t: 'upgraded',
+        level: lv,
+        name: TOOL_LEVELS[lv]?.name || `Lv.${lv}`,
+        by: pendingUpgradeBy || mp.id,
+        byName: pendingUpgradeBy || mp.id,
+      })
+    }
+    return
+  }
+  sendEcon()
+  if (reason === 'upgrade') {
+    const lv = state.toolLevel
+    sendNet({
+      t: 'upgraded',
+      level: lv,
+      name: TOOL_LEVELS[lv]?.name || `Lv.${lv}`,
+      by: mp.id,
+      byName: mp.id,
+    })
+    // 竞争模式：第一个换齐全部渔具的人获胜；已经输掉本局的人后来集齐也不再判胜
+    if (lv >= TOOL_LEVELS.length - 1 && !mp.raceLost && !raceResult.value && !racePending.value) {
+      sendNet({ t: 'win', by: mp.id, name: mp.id })
+      racePending.value = { winner: mp.id, winnerName: mp.id, isWinner: true }
+    }
+  }
+}
+
+/** 竞争模式：只有先换齐渔具的胜者才能开启时空漩涡，败者集齐后也不解锁 */
+function canUnlockMystic() {
+  if (!(mp.started && mp.mode === 'race')) return true
+  if (mp.raceLost) return false     // 已经输掉本局：即使后来集齐渔具也不能开漩涡
+  const r = raceResult.value || racePending.value
+  return !r || !!r.isWinner
+}
+
+/** 引擎钩子：互助联机时，两位都靠近漩涡才允许驶入 */
+function canEnterMystic() {
+  if (!(mp.started && mp.mode === 'coop')) return true
+  if (!partnerPose.initialized || performance.now() - partnerPose.at > 4000) return true
+  if (partnerPose.realm !== 0) return false
+  const d = Math.hypot(partnerPose.x - MYSTIC.x, partnerPose.z - MYSTIC.z)
+  return d < MYSTIC.enterR + 1.5
+}
+function onMysticWait() {
+  const now = Date.now()
+  if (now - lastWaitToast < 2600) return
+  lastWaitToast = now
+  showToast('⏳ 等好友也把船开到漩涡旁，两位一起驶入时空隧道', 'info')
+}
+
 // ---------- 生命周期 ----------
 onMounted(() => {
   try {
@@ -602,7 +1249,7 @@ onMounted(() => {
       state,
       toast: showToast,
       onCatch,
-      onFrame: updateUi,
+      onFrame: (dt) => { updateUi(dt); netTick(dt); syncRaceResult() },
       toggleShop,
       togglePause,
       onBait: (active, sec) => {
@@ -637,6 +1284,12 @@ onMounted(() => {
       onRescueDone,
       onRealmPhase,
       onRealmExitKeepProgress,
+      // 联机：金币记账 / 广播、漩涡协同
+      onEconomyChanged: onNetEconomyChanged,
+      onGoldDelta: onNetGoldDelta,
+      canUnlockMystic,
+      canEnterMystic,
+      onMysticWait,
       shake: shakeScreen,
     })
     // 开始界面：世界渲染为背景（海面/鱼群动画），船锁定等待进入
@@ -654,6 +1307,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('blur', pauseOnBlur)
   document.removeEventListener('visibilitychange', onVisibility)
   uiTimers.clear()
+  try { mpClient?.leave() } catch { /* 忽略 */ }
   game?.dispose()
 })
 </script>
@@ -677,7 +1331,7 @@ onBeforeUnmount(() => {
     <!-- ==================== 开始界面 ==================== -->
     <transition name="fade">
       <div v-if="phase === 'menu'" class="overlay start-screen">
-        <StartScene :resume="!!game?.paused && !gameOver" @start="startGame" />
+        <StartScene :resume="!!game?.paused && !gameOver" @start="startGame" @invite="openLobby" />
       </div>
     </transition>
 
@@ -712,6 +1366,18 @@ onBeforeUnmount(() => {
         <div v-if="baitActive" class="cooldown bait">🍤 鱼饵剩余 {{ Math.ceil(baitTimeLeft) }}s</div>
       </div>
     </div>
+
+    <!-- ==================== 联机徽标（海面 / 人鱼王国通用） ==================== -->
+    <transition name="fade">
+      <div v-if="mp.started && phase === 'playing'" class="net-pill" :class="mp.mode" data-testid="net-pill">
+        <span class="np-tag">{{ mp.mode === 'coop' ? '🤝 互助联机' : '🏁 竞争联机' }}</span>
+        <span class="np-room">房间 <b>{{ mp.code }}</b></span>
+        <span class="np-me">我 <b>{{ mp.id }}</b></span>
+        <span class="np-foe">好友 <b>{{ mp.partner?.name || '已离开' }}</b></span>
+        <span v-if="mp.mode === 'coop'" class="np-extra">💰 金币共享 · 渔具共升</span>
+        <span v-else class="np-extra">好友渔具 Lv.{{ partnerEcon.toolLevel }}/{{ TOOL_LEVELS.length - 1 }}<template v-if="partnerEcon.alive"> · 💰 {{ partnerEcon.gold }}</template></span>
+      </div>
+    </transition>
 
     <!-- ==================== 左侧「工具」按钮 + 渔具切换 ==================== -->
     <div v-if="phase === 'playing' && !mermaidRealm" class="tool-dock">
@@ -1092,13 +1758,61 @@ onBeforeUnmount(() => {
                 {{ names }} · <a :href="`https://animundo.app/en-us/animals/${original}`" target="_blank" rel="noopener noreferrer">{{ original.replaceAll('_', ' ') }}</a>
               </div>
             </details>
+            <div v-if="mp.started" class="pause-net" data-testid="pause-net">
+              <b>{{ mp.mode === 'coop' ? '🤝 互助联机' : '🏁 竞争联机' }}</b>
+              <span>房间 {{ mp.code }} · 我 {{ mp.id }} · 好友 {{ mp.partner?.name || '已离开' }}</span>
+              <em v-if="mp.mode === 'coop'">金币与渔具进度由两位玩家共享；离开房间会转为单人并保留当前进度。</em>
+            </div>
             <button class="btn-primary" @click="togglePause">继续游戏</button>
-            <button class="btn-secondary" @click="backToMenu">返回主页，保留本局</button>
-            <button class="btn-secondary reset-action" @click="confirmRestart = true">重新开始</button>
+            <template v-if="!mp.started">
+              <button class="btn-secondary" @click="backToMenu">返回主页，保留本局</button>
+              <button class="btn-secondary reset-action" @click="confirmRestart = true">重新开始</button>
+            </template>
+            <template v-else>
+              <button v-if="mp.mode === 'race'" class="btn-secondary" data-testid="pause-rematch" @click="rematchFromPause">🔄 两人重开本局</button>
+              <button class="btn-secondary reset-action" data-testid="pause-leave-net" @click="leaveNetSession">离开联机房间</button>
+            </template>
           </template>
         </div>
       </div>
     </transition>
+
+    <!-- ==================== 竞争模式结算 ==================== -->
+    <transition name="fade">
+      <div v-if="raceResult" class="overlay race-overlay" data-testid="race-result">
+        <div class="race-card" :class="{ win: raceResult.isWinner }" role="dialog" aria-modal="true">
+          <div class="race-rays" aria-hidden="true"></div>
+          <div class="race-ico">{{ raceResult.isWinner ? '🏆' : '🏁' }}</div>
+          <h2>{{ raceResult.isWinner ? '你赢得了比赛！' : '比赛结束' }}</h2>
+          <p v-if="raceResult.isWinner">
+            你率先换齐全部渔具（Lv.{{ TOOL_LEVELS.length - 1 }} {{ TOOL_LEVELS[TOOL_LEVELS.length - 1].name }}）！<br>
+            现在可以驶向海上的<strong>时空漩涡</strong>，打开它进入人鱼王国。
+          </p>
+          <p v-else>
+            好友 <strong>{{ raceResult.winnerName }}</strong> 率先换齐全部渔具，赢得了这场比赛。<br>
+            你可以继续在这片海域捕鱼，或者再来一局分出高下。
+          </p>
+          <div class="race-actions">
+            <button v-if="raceResult.isWinner" class="btn-primary" data-testid="race-continue" @click="raceResult = null">继续 · 前往神秘漩涡</button>
+            <button v-else class="btn-secondary" data-testid="race-continue" @click="raceResult = null">继续游玩</button>
+            <button class="btn-secondary" data-testid="race-rematch" @click="requestRematch">🔄 再来一局</button>
+            <button class="btn-secondary reset-action" @click="leaveNetSession">离开联机房间</button>
+          </div>
+        </div>
+      </div>
+    </transition>
+
+    <!-- ==================== 联机大厅弹窗 ==================== -->
+    <MultiplayerLobby
+      :mp="mp"
+      @close="closeLobby"
+      @host="createNetRoom"
+      @join="joinNetRoom"
+      @mode="setRoomMode"
+      @start="startNetMatch"
+      @leave="onLobbyLeave"
+      @clear-error="clearMpError"
+    />
 
   </div>
 </template>
@@ -2672,6 +3386,106 @@ onBeforeUnmount(() => {
   line-height: 2;
   letter-spacing: 2px;
   color: #b3dcf2;
+}
+
+/* ==================== 联机：徽标 / 暂停信息 / 竞争结算 ==================== */
+.net-pill {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 36;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 4px 10px;
+  max-width: min(760px, 54vw);
+  padding: 6px 14px;
+  border-radius: 16px;
+  background: rgba(6, 30, 58, 0.74);
+  border: 1px solid rgba(140, 205, 255, 0.35);
+  box-shadow: 0 6px 20px rgba(0, 16, 38, 0.35);
+  backdrop-filter: blur(6px);
+  color: #d7ecfb;
+  font-size: 12px;
+  line-height: 1.5;
+  pointer-events: none;
+  text-align: center;
+}
+.net-pill b { color: #fff; font-weight: 800; }
+.net-pill.coop { border-color: rgba(120, 230, 190, 0.6); }
+.net-pill.race { border-color: rgba(255, 205, 110, 0.62); }
+.np-tag { padding: 2px 9px; border-radius: 10px; font-weight: 800; letter-spacing: 0.5px; white-space: nowrap; }
+.net-pill.coop .np-tag { background: rgba(80, 210, 160, 0.22); color: #a4ffe0; }
+.net-pill.race .np-tag { background: rgba(255, 190, 70, 0.22); color: #ffe2a0; }
+.np-room b { font-family: 'Consolas', 'SF Mono', monospace; letter-spacing: 0.14em; color: #ffe08a; }
+.np-me b, .np-foe b { color: #bfe9ff; }
+.np-extra { color: #a9cde6; padding-left: 9px; border-left: 1px solid rgba(140, 205, 255, 0.28); white-space: nowrap; }
+
+.pause-net {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(80, 190, 255, 0.1);
+  border: 1px solid rgba(140, 205, 255, 0.32);
+  font-size: 12.5px;
+  color: #cfe8fa;
+  line-height: 1.55;
+  text-align: left;
+}
+.pause-net b { color: #ffe2a0; font-size: 13.5px; }
+.pause-net em { font-style: normal; color: #92b8d5; font-size: 11.5px; }
+
+.race-overlay { z-index: 130; background: rgba(2, 14, 32, 0.68); }
+.race-card {
+  position: relative;
+  width: min(430px, 92vw);
+  box-sizing: border-box;
+  padding: 28px 28px 22px;
+  text-align: center;
+  border-radius: 22px;
+  color: #eaf6ff;
+  background:
+    radial-gradient(120% 80% at 50% 0%, rgba(255, 190, 70, 0.22), transparent 60%),
+    linear-gradient(165deg, rgba(14, 50, 88, 0.97), rgba(5, 22, 44, 0.98));
+  border: 1px solid rgba(255, 205, 110, 0.5);
+  box-shadow: 0 26px 80px rgba(0, 10, 26, 0.7);
+  overflow: hidden;
+}
+.race-card:not(.win) {
+  border-color: rgba(140, 205, 255, 0.38);
+  background: linear-gradient(165deg, rgba(12, 44, 80, 0.97), rgba(5, 22, 44, 0.98));
+}
+.race-ico { position: relative; font-size: 54px; line-height: 1; filter: drop-shadow(0 6px 18px rgba(255, 190, 60, 0.45)); }
+.race-card h2 { position: relative; margin: 12px 0 8px; font-size: 26px; letter-spacing: 3px; color: #fff; }
+.race-card.win h2 { color: #ffe08a; text-shadow: 0 0 24px rgba(255, 200, 90, 0.5); }
+.race-card p { position: relative; margin: 0 0 18px; font-size: 14px; line-height: 1.8; color: #c9e2f5; }
+.race-card p strong { color: #ffe2a0; }
+.race-actions { position: relative; display: flex; flex-direction: column; gap: 10px; }
+.race-actions .btn-primary, .race-actions .btn-secondary { width: 100%; margin: 0; box-sizing: border-box; }
+.race-rays {
+  position: absolute;
+  left: 50%;
+  top: -60px;
+  width: 320px;
+  height: 320px;
+  transform: translateX(-50%);
+  background: repeating-conic-gradient(from 0deg, rgba(255, 210, 110, 0.16) 0deg 8deg, transparent 8deg 24deg);
+  border-radius: 50%;
+  -webkit-mask-image: radial-gradient(circle, #000 0%, transparent 68%);
+  mask-image: radial-gradient(circle, #000 0%, transparent 68%);
+  animation: raceSpin 26s linear infinite;
+  pointer-events: none;
+}
+@keyframes raceSpin { to { transform: translateX(-50%) rotate(360deg); } }
+
+@media (max-width: 900px) {
+  .net-pill { max-width: 84vw; top: auto; bottom: 10px; font-size: 11px; }
+  .np-extra { display: none; }
 }
 
 @keyframes cardIn {

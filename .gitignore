@@ -40,3 +40,6 @@ __screenshots__/
 
 # 本地运行日志
 devlog.txt
+
+# 联机测试构建目录
+dist-net

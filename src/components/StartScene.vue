@@ -2,7 +2,7 @@
 import bgUrl from '../assets/menu-bg.jpg'
 
 defineProps({ resume: Boolean })
-defineEmits(['start'])
+defineEmits(['start', 'invite'])
 </script>
 
 <template>
@@ -32,7 +32,11 @@ defineEmits(['start'])
         <span class="btn-glow" aria-hidden="true"></span>
         <span class="btn-txt">{{ resume ? '继续冒险' : '开始冒险' }}</span>
       </button>
-      <p class="start-tip">WASD 航行 · 空格捕鱼 · 升级渔具可解锁神秘海域</p>
+      <button class="btn-invite" data-testid="btn-invite" @click="$emit('invite')">
+        <span class="btn-invite-ico" aria-hidden="true">👥</span>
+        <span>邀请好友联机</span>
+      </button>
+      <p class="start-tip">WASD 航行 · 空格捕鱼 · 升级渔具可解锁神秘海域 · 支持双人联机</p>
     </div>
   </div>
 </template>
@@ -274,8 +278,36 @@ defineEmits(['start'])
   }
 }
 
+/* ---------- 邀请好友联机按钮：比主按钮小一号的玻璃拟态胶囊 ---------- */
+.btn-invite {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  margin-top: 16px;
+  padding: 10px 26px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(160, 232, 255, 0.72);
+  background: linear-gradient(180deg, rgba(24, 104, 164, 0.82), rgba(8, 52, 98, 0.88));
+  color: #e8fbff;
+  font-size: clamp(14px, 1.3vw, 17px);
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  cursor: pointer;
+  box-shadow: 0 10px 30px rgba(0, 22, 50, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 0 26px rgba(90, 205, 255, 0.28);
+  text-shadow: 0 1px 8px rgba(0, 30, 60, 0.8);
+  transition: transform 0.18s cubic-bezier(0.2, 1.4, 0.4, 1), box-shadow 0.2s, background 0.2s;
+  animation: subIn 1s ease-out 0.8s both;
+}
+.btn-invite-ico { font-size: 1.1em; filter: drop-shadow(0 2px 6px rgba(0, 20, 40, 0.6)); }
+.btn-invite:hover {
+  transform: translateY(-3px) scale(1.035);
+  background: linear-gradient(180deg, rgba(40, 136, 200, 0.92), rgba(12, 70, 124, 0.94));
+  box-shadow: 0 16px 38px rgba(0, 22, 50, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 0 40px rgba(110, 220, 255, 0.5);
+}
+.btn-invite:active { transform: translateY(-1px) scale(0.99); }
+
 .start-tip {
-  margin: 24px 0 0;
+  margin: 20px 0 0;
   font-size: 12.5px;
   letter-spacing: 0.12em;
   color: rgba(228, 247, 255, 0.78);
@@ -322,7 +354,7 @@ defineEmits(['start'])
 .m16 { left: 94%; top: 56%; animation-duration: 12s; animation-delay: 1.9s; width: 3px; height: 3px; }
 
 @media (prefers-reduced-motion: reduce) {
-  .scene-bg, .title-box, .btn-start, .btn-glow, .mote { animation: none; }
+  .scene-bg, .title-box, .btn-start, .btn-glow, .btn-invite, .mote { animation: none; }
   .mote { display: none; }
 }
 </style>
