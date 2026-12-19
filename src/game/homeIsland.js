@@ -1,611 +1,184 @@
-/**
- * ============================================================
- *  「家」所在的小岛
- *  - 沙滩 + 草坪院子 + 豪华双层别墅（正面朝向商店小岛）
- *  - 院子四周白色栅栏，正前方一扇会感应开启的栅栏门
- *  - 石板路从沙滩水线穿过院门直达别墅台阶
- *  - 房子后面是阔叶乔木，房子周围是椰子树
- *  - 二楼屋檐照明灯：夜间点亮暖黄氛围光
- *  - 岛周一圈彩色珊瑚 / 海草
- * ============================================================
- */
-import * as THREE from 'three'
-import { rand, pick } from './utils.js'
-import { makePalm, makeBroadleafTree, makeSeagrassGeo } from './flora.js'
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
-import { createHomeVilla } from './villa.js'
+import * as T from 'three'
+import { Batch, finish, tau, instances, randomSeries } from './islandMesh.js'
+import { createCoralVilla, VILLA } from './coralVilla.js'
+import { plantGarden } from './islandGarden.js'
+import { shoreCrabs } from './shoreCrabs.js'
+import { makeSeagrassGeo } from './flora.js'
 
-export const HOME = {
-  x: -118,
-  z: -34,
-  beachRadius: 36,
-  // 世界坐标下「安全区」（院子 + 房子）半宽/半深，进院子即安全
-  yardHalfW: 9.5,
-  yardHalfD: 12.5,
+export const HOME = { x:-118, z:-34, beachRadius:36 }
+const yard = { half:10.76, front:-10.6, back:16.87, gate:1.7 }
+const shoreline = a => 35.8+.51*Math.sin(5*a)+.33*Math.sin(3*a)
+const ground = (x,z) => {
+  const r=Math.hypot(x,z-2), a=Math.atan2(z-2,x)
+  const edge=21.7+.66*Math.cos(5*a)+.52*Math.sin(3*a)
+  const shore=shoreline(Math.atan2(z,x))
+  return .163+.137*(1-T.MathUtils.smoothstep(r,edge-1.6,edge))
+    -.39*T.MathUtils.smoothstep(Math.hypot(x,z),shore-.21,shore+1.23)
+}
+function terrain(parent,sandTexture) {
+  const rand=randomSeries(9527), n=128, rows=52
+  // One continuous indexed surface, no gap between the lawn and the sand.
+  const xyz=[],rgb=[],uv=[],indices=[]
+  for(let i=0;i<=rows;i++) for(let j=0;j<n;j++) {
+    const a=tau*j/n,r=i*.72,x=Math.cos(a)*r,z=Math.sin(a)*r
+    const shore=shoreline(a)
+    const wet=T.MathUtils.smoothstep(r,shore-2.45,shore)
+    const y=ground(x,z)
+    const green=T.MathUtils.smoothstep(y,.166,.294)
+    const patch=.5+.3*Math.cos(.64*x)*Math.sin(.64*z)+rand(-.16,.16)
+    const c=new T.Color(0xfff9f2).lerp(new T.Color(0xbb9e77),wet)
+    const lawn=new T.Color(0x56aa4f).lerp(new T.Color(0xb9ed6c),patch)
+    c.lerp(lawn,green).multiplyScalar(1-.24*Math.exp(-(Math.max(0,Math.abs(x)-8.95)**2/2+Math.max(0,Math.abs(z-VILLA.z)-5.8)**2/1.6)))
+    xyz.push(x,y,z);rgb.push(c.r,c.g,c.b);uv.push(.5+x/72,.5+z/72)
+    if(i>0) {
+      const p=i*n+j,q=i*n+(j+1)%n
+      indices.push(p-n,q,p)
+      if(i>1) indices.push(p-n,q-n,q)
+    }
+  }
+  const geo=new T.BufferGeometry()
+  for(const [name,data,size] of [['position',xyz,3],['color',rgb,3],['uv',uv,2]]) geo.setAttribute(name,new T.Float32BufferAttribute(data,size))
+  geo.setIndex(indices); geo.computeVertexNormals()
+  const mat=finish('sand',{roughness:.96,map:sandTexture||null})
+  // Sand is unique to the home island; release its canvas when the scene is torn down.
+  if(sandTexture) mat.addEventListener('dispose',()=>sandTexture.dispose())
+  const mesh=new T.Mesh(geo,mat);mesh.name='Coral Bay · shoreline';mesh.receiveShadow=true;parent.add(mesh)
 }
 
-/** 圆盘地形顶点扰动（海岸线不那么规整） */
-function warpCoast(geo, seedPhase = 0) {
-  const pos = geo.attributes.position
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i)
-    const y = pos.getY(i)
-    const r = Math.sqrt(x * x + y * y)
-    if (r < 1e-4) continue
-    const a = Math.atan2(y, x)
-    const k =
-      1 +
-      0.075 * Math.sin(a * 3 + 2.1 + seedPhase) +
-      0.05 * Math.sin(a * 5 + 0.7) +
-      0.03 * Math.sin(a * 8 + 3.3) +
-      0.016 * Math.sin(a * 12 + 1.9)
-    pos.setX(i, x * k)
-    pos.setY(i, y * k)
+function fence(parent) {
+  const pickets = new Batch(), lights = new Batch(), white=0xfffaeb, brass=0xd79842, dark=0x284944
+  const paint=finish('wood'), glow=finish('grain',{emissive:0xffb34e})
+  const tip=new T.ConeGeometry(.15,.16,4,1,false,Math.PI/4)
+  const {half,front,back,gate}=yard
+  function run(x,z,len,yaw) {
+    pickets.at(x,.3,z,yaw)
+    for (const y of [.39,.99]) pickets.box(0xe4ddc9,len/2,y,.052,len,.117,.11)
+    const pieces=Math.ceil(len/.34)
+    for(let i=0;i<pieces;i++) {
+      const u=(i+.5)*len/pieces, h=1.12+.05*Math.cos(u*2.15)
+      pickets.box(white,u,h/2+.088,-.03,.207,h,.085)
+      pickets.part(tip,white,u,h+.164,-.03,1,1,.41)
+    }
+    const posts=Math.ceil(len/3.5)
+    for(let j=1;j<posts;j++) post(j*len/posts,0)
   }
-  pos.needsUpdate = true
+  function post(x,z) {
+    pickets.box(white,x,.765,z,.28,1.53,.28)
+    pickets.box(0xe4d3b4,x,1.48,z,.36,.086,.36)
+    pickets.part(tip,white,x,1.625,z,1.79,1.26,1.79)
+  }
+  run(-half,front,half-gate,0); run(gate,front,half-gate,0); run(-half,back,2*half,0)
+  for(const s of [-1,1]) run(s*half,front,back-front,-Math.PI/2)
+  pickets.at(0,.3,0)
+  const pivots=[]
+  for(const s of [-1,1]) {
+    for(const z of [front,back]) post(s*half,z)
+    const x=s*gate, pivot=new T.Group(), panel=new Batch()
+    pivot.position.set(x,.3,front);parent.add(pivot);pivots.push(pivot)
+    for(const y of [.31,1.14]) panel.box(white,-x*.5,y,0,gate-.04,.126,.112)
+    for(let j=1;j<=6;j++) {
+      const u=j/6.5
+      panel.box(white,-x*u,.76,0,.159,1.05,.082)
+    }
+    panel.rod(0xe5d5ae,[0,.33,-.073],[-x*.94,1.12,-.073],.049)
+    panel.oval(brass,-x*.884,.95,-.1,.089,.089,.076)
+    panel.mount(pivot,'Courtyard · gate',paint)
+    pickets.box(white,x,.94,front,.37,1.88,.37)
+    for(const y of [.17,1.73,1.86]) pickets.box(y===1.73?brass:white,x,y,front,.46,.115,.46)
+    lights.box(0xffebad,x,2.50,front,.338,.49,.338)
+    for(const i of [-1,1]) for(const j of [-1,1]) pickets.box(dark,x+i*.17,2.2,front+j*.17,.036,.53,.036)
+    pickets.box(dark,x,1.94,front,.44,.067,.44)
+    pickets.part(tip,dark,x,2.59,front,2.86,1.62,2.86)
+    pickets.oval(brass,x,2.77,front,.077,.096,.077)
+  }
+  pickets.mount(parent,'Pearl picket fence',paint);lights.mount(parent,'Gate lights',glow)
+  return (open,k)=>{pivots[0].rotation.y=open*1.45;pivots[1].rotation.y=-open*1.45;glow.emissiveIntensity=.1+k*2.15}
 }
 
-/**
- * 建家岛
- * @param {{ sandTexture?: THREE.Texture, toward?: {x:number,z:number} }} opts
- *   toward: 房子正面对着的世界坐标点（商店岛中心）
- */
-export function createHomeIsland(opts = {}) {
-  const group = new THREE.Group()
-  group.position.set(HOME.x, 0, HOME.z)
-
-  // 朝向：让别墅的「-z 正面」指向商店岛
-  const target = opts.toward || { x: 0, z: 120 }
-  const dx = target.x - HOME.x
-  const dz = target.z - HOME.z
-  const ry = Math.atan2(-dx, -dz)
-  group.rotation.y = ry
-
-  const R = HOME.beachRadius
-
-  // ---------------- 沙滩 ----------------
-  const sandMat = new THREE.MeshStandardMaterial({
-    map: opts.sandTexture || null,
-    color: opts.sandTexture ? '#efdfbe' : '#ecd9b4',
-    roughness: 0.95,
-  })
-  const beachGeo = new THREE.CircleGeometry(R, 96)
-  warpCoast(beachGeo, 1.7)
-  {
-    const pos = beachGeo.attributes.position
-    for (let i = 0; i < pos.count; i++) {
-      const x = pos.getX(i)
-      const y = pos.getY(i)
-      const d = Math.sqrt(x * x + y * y) / R
-      const bump = Math.sin(x * 0.2) * Math.cos(y * 0.17) * 0.16 + Math.sin(x * 0.5 + 0.4) * 0.05
-      pos.setZ(i, bump * Math.max(0, 1 - d * 0.9))
+// Keep the nearshore scattering alongside the existing offshore reef in ocean.js.
+function shallows(parent) {
+  const rand=randomSeries(762), b=new Batch()
+  const colors=[0xff7ab6,0xff9f68,0xffd166,0x7ce0c3,0x8ea6ff,0xc98bff,0xff6b6b]
+  // Preserve the original 3–6 branched corals, per-branch tints and emissive grasses.
+  for(let i=0;i<52;i++) {
+    const a=rand(0,tau), r=rand(38,58), scale=rand(.9,1.9)
+    b.at(r*Math.cos(a),-rand(.3,1.7),r*Math.sin(a),rand(0,tau))
+    const base=new T.Color(colors[Math.floor(rand(0,colors.length))])
+    const tint=()=>base.clone().offsetHSL(rand(-.04,.04),0,rand(-.05,.09))
+    const count=Math.round(rand(3,6))
+    for(let j=0;j<count;j++) {
+      const h=rand(.5,1.25)
+      b.part(new T.CylinderGeometry(.05,.13,h,5),tint(),rand(-.26,.26)*scale,h*scale/2,rand(-.26,.26)*scale,scale,scale,scale)
     }
-    beachGeo.computeVertexNormals()
+    const radius=rand(.32,.55)*scale
+    b.oval(tint(),0,.26*scale,0,radius,radius,radius,true)
   }
-  const beach = new THREE.Mesh(beachGeo, sandMat)
-  beach.rotation.x = -Math.PI / 2
-  beach.position.y = 0.14
-  beach.receiveShadow = true
-  group.add(beach)
+  b.mount(parent,'Shallows · coral',finish('coral',{roughness:.6,emissive:0xffffff,emissiveIntensity:.16,flatShading:true}))
+  const weed=makeSeagrassGeo(6,.9), palette=[0x57c98a,0x7ad6a4,0x4fb37c,0xa8e06a,0x6fd0c0]
+  const beds=palette.map(()=>[])
+  for(let i=0;i<76;i++) {
+    const a=rand(0,tau),r=rand(37.5,52)
+    beds[i%5].push([r*Math.cos(a),-rand(.4,1.5),r*Math.sin(a),rand(0,tau),rand(.9,1.7)])
+  }
+  beds.forEach((poses,i)=>instances(parent,'Shallows · eelgrass',weed,finish('plant',{
+    side:T.DoubleSide,emissive:palette[i],emissiveIntensity:.25
+  }),poses))
+}
 
-  // 湿沙带
-  const wetGeo = new THREE.RingGeometry(R - 2.6, R + 0.4, 96)
-  warpCoast(wetGeo, 1.7)
-  const wet = new THREE.Mesh(wetGeo, new THREE.MeshStandardMaterial({ color: '#d6c39c', roughness: 0.6 }))
-  wet.rotation.x = -Math.PI / 2
-  wet.position.y = 0.145
-  group.add(wet)
-
-  // ---------------- 草坪（院子 + 房后林地） ----------------
-  const GRASS_R = 20.5
-  const grassGeo = (() => {
-    const g = new THREE.CircleGeometry(GRASS_R, 96)
-    const pos = g.attributes.position
-    const colors = new Float32Array(pos.count * 3)
-    const cDark = new THREE.Color('#4f9a3e')
-    const cMid = new THREE.Color('#74bd53')
-    const cLight = new THREE.Color('#a9d071')
-    const tmp = new THREE.Color()
-    for (let i = 0; i < pos.count; i++) {
-      const x = pos.getX(i)
-      const y = pos.getY(i)
-      const r = Math.hypot(x, y)
-      if (r > 1e-4) {
-        const a = Math.atan2(y, x)
-        const k = 1 + 0.12 * Math.sin(a * 3 + 0.9) + 0.07 * Math.sin(a * 6 + 2.6) + 0.04 * Math.sin(a * 10 + 5.1)
-        pos.setX(i, x * k)
-        pos.setY(i, y * k)
-      }
-      const patch = Math.sin(x * 0.31) * Math.cos(y * 0.26) * 0.5 + 0.5
-      tmp.copy(cDark).lerp(cMid, 0.3 + patch * 0.7)
-      tmp.lerp(cLight, Math.max(0, Math.min(1, (r - GRASS_R * 0.62) / (GRASS_R * 0.4))) * 0.7)
-      colors[i * 3] = tmp.r
-      colors[i * 3 + 1] = tmp.g
-      colors[i * 3 + 2] = tmp.b
+export function createHomeIsland(opts={}) {
+  const group=new T.Group(), target=opts.toward||{x:0,z:120}
+  group.position.set(HOME.x,0,HOME.z);group.rotation.y=Math.atan2(HOME.x-target.x,HOME.z-target.z)
+  const c=Math.cos(group.rotation.y), s=Math.sin(group.rotation.y)
+  function toLocal(x,z) { const a=x-HOME.x,b=z-HOME.z;return {x:a*c-b*s,z:a*s+b*c} }
+  function toWorld(x,z) { return {x:HOME.x+x*c+z*s,z:HOME.z-x*s+z*c} }
+  terrain(group,opts.sandTexture)
+  const flowers=[],villa=createCoralVilla(flowers)
+  villa.group.position.set(0,.30,VILLA.z);group.add(villa.group)
+  const gate=fence(group), garden=plantGarden(group,ground,flowers)
+  const animateCrabs=shoreCrabs(group,ground,garden.clearings)
+  shallows(group)
+  const {half,front,back}=yard
+  const yardWalls=[{axis:'z',at:front,from:-half,to:half,gate:true},{axis:'z',at:back,from:-half,to:half},
+    ...[-half,half].map(at=>({axis:'x',at,from:front,to:back}))]
+  function isInsideWalls(x,z) {
+    const l=toLocal(x,z)
+    return Math.abs(l.x)<half && l.z>front && l.z<back
+  }
+  function groundY(x,z) {
+    const l=toLocal(x,z)
+    if(Math.hypot(l.x,l.z)>HOME.beachRadius+2) return null
+    if(l.z>=-.2 && l.z<2.22) {
+      const i=Math.min(3,Math.floor((l.z+.2)/.39))
+      if(Math.abs(l.x)<2.68-i*.12) return .30+.13*(i+1)
     }
-    g.setAttribute('color', new THREE.BufferAttribute(colors, 3))
-    return g
-  })()
-  const grassMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92 })
-  const grass = new THREE.Mesh(grassGeo, grassMat)
-  grass.rotation.x = -Math.PI / 2
-  grass.position.set(0, 0.3, 2)
-  grass.receiveShadow = true
-  group.add(grass)
-
-  const GRASS_Y = 0.3
-
-  // ---------------- 别墅 ----------------
-  const villa = createHomeVilla()
-  // 房子往后放一点，给前院留空间
-  const HOUSE_Z = 8.35
-  villa.group.position.set(0, GRASS_Y - 0.14, HOUSE_Z)
-  group.add(villa.group)
-
-  // 房子实心碰撞盒（世界坐标由 engine 用 center 换算）
-  const houseBoxLocal = { x: 0, z: HOUSE_Z, hw: 9.64, hd: 6.7 }
-
-  // ---------------- 院子栅栏 + 栅栏门 ----------------
-  const YARD = { x0: -8.2, x1: 8.2, zFront: 0.4, zBack: -10.6 }   // zBack 靠海一侧
-  /** 栅栏碰撞墙（岛内局部坐标）：供 engine 做步行碰撞 */
-  const YARD_WALLS = [
-    // 靠海一侧：中间是栅栏门（宵禁时封闭）
-    { axis: 'z', at: YARD.zBack, from: YARD.x0, to: YARD.x1, gate: true },
-    // 房前一侧：中间 9.2m 是通往前院的开口
-    { axis: 'z', at: YARD.zFront, from: YARD.x0, to: YARD.x1, gapFrom: -4.6, gapTo: 4.6 },
-    // 左右两侧实心
-    { axis: 'x', at: YARD.x0, from: YARD.zBack, to: YARD.zFront },
-    { axis: 'x', at: YARD.x1, from: YARD.zBack, to: YARD.zFront },
-  ]
-  const fenceGroup = new THREE.Group()
-  group.add(fenceGroup)
-
-  const postMat = new THREE.MeshStandardMaterial({ color: '#f7f4ea', roughness: 0.72 })
-  const railMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.68 })
-  const capMat = new THREE.MeshStandardMaterial({ color: '#e8e2d2', roughness: 0.6 })
-
-  const addPost = (x, z, h = 1.5) => {
-    const p = new THREE.Mesh(new THREE.BoxGeometry(0.24, h, 0.24), postMat)
-    p.position.set(x, GRASS_Y + h / 2 - 0.02, z)
-    p.castShadow = true
-    fenceGroup.add(p)
-    const cap = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.26, 4), capMat)
-    cap.position.set(x, GRASS_Y + h + 0.11, z)
-    cap.rotation.y = Math.PI / 4
-    fenceGroup.add(cap)
+    return ground(l.x,l.z)
   }
-  /** 一段栅栏：竖向板条 + 上下横杆 */
-  const addFenceRun = (x0, z0, x1, z1) => {
-    const dx = x1 - x0
-    const dz = z1 - z0
-    const len = Math.hypot(dx, dz)
-    const n = Math.max(2, Math.round(len / 0.42))
-    const yaw = Math.atan2(dx, dz)
-    for (let i = 0; i <= n; i++) {
-      const t = i / n
-      const px = x0 + dx * t
-      const pz = z0 + dz * t
-      const slat = new THREE.Mesh(new THREE.BoxGeometry(0.13, 1.02, 0.07), railMat)
-      slat.position.set(px, GRASS_Y + 0.62, pz)
-      slat.rotation.y = yaw
-      slat.castShadow = true
-      fenceGroup.add(slat)
-    }
-    // 上下两根横杆
-    for (const y of [0.42, 1.06]) {
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.1, len), railMat)
-      rail.position.set((x0 + x1) / 2, GRASS_Y + y, (z0 + z1) / 2)
-      rail.rotation.y = yaw
-      fenceGroup.add(rail)
-    }
-    // 收头的立柱
-    addPost(x0, z0)
-    addPost(x1, z1)
-  }
-
-  const GATE_W = 3.4
-  // 左右两段前栅栏（留出门洞）
-  addFenceRun(YARD.x0, YARD.zBack, YARD.x0, YARD.zFront)
-  addFenceRun(YARD.x1, YARD.zBack, YARD.x1, YARD.zFront)
-  addFenceRun(YARD.x0, YARD.zBack, -GATE_W / 2, YARD.zBack)
-  addFenceRun(GATE_W / 2, YARD.zBack, YARD.x1, YARD.zBack)
-  // 后侧两段（接到房子两侧）
-  addFenceRun(YARD.x0, YARD.zFront, -4.6, YARD.zFront)
-  addFenceRun(4.6, YARD.zFront, YARD.x1, YARD.zFront)
-
-  // 栅栏门（两扇，绕立柱旋转开启）
-  const gatePivotL = new THREE.Group()
-  const gatePivotR = new THREE.Group()
-  gatePivotL.position.set(-GATE_W / 2, GRASS_Y, YARD.zBack)
-  gatePivotR.position.set(GATE_W / 2, GRASS_Y, YARD.zBack)
-  fenceGroup.add(gatePivotL, gatePivotR)
-  for (const [pivot, sign] of [[gatePivotL, 1], [gatePivotR, -1]]) {
-    const halfW = GATE_W / 2
-    const frame = new THREE.Mesh(new THREE.BoxGeometry(halfW, 0.12, 0.1), railMat)
-    frame.position.set((sign * halfW) / 2, 1.16, 0)
-    pivot.add(frame)
-    const frame2 = new THREE.Mesh(new THREE.BoxGeometry(halfW, 0.1, 0.09), railMat)
-    frame2.position.set((sign * halfW) / 2, 0.34, 0)
-    pivot.add(frame2)
-    const bars = 5
-    for (let i = 1; i <= bars; i++) {
-      const t = i / (bars + 1)
-      const bar = new THREE.Mesh(new THREE.BoxGeometry(0.11, 1.0, 0.06), railMat)
-      bar.position.set(sign * halfW * t, 0.75, 0)
-      pivot.add(bar)
-    }
-    // 门轴立柱
-    const post = new THREE.Mesh(new THREE.BoxGeometry(0.22, 1.7, 0.22), postMat)
-    post.position.set(0, 0.85, 0)
-    pivot.add(post)
-  }
-
-  // 门口两盏小灯柱（夜里和屋檐灯一起亮）
-  const gateLamps = []
-  for (const s of [-1, 1]) {
-    const px = s * (GATE_W / 2 + 0.55)
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 1.9, 8), postMat)
-    pole.position.set(px, GRASS_Y + 0.95, YARD.zBack + 0.1)
-    fenceGroup.add(pole)
-    const head = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.36, 0.34), new THREE.MeshStandardMaterial({
-      color: '#fff3cf', emissive: '#ffb44a', emissiveIntensity: 0.25, roughness: 0.4,
-    }))
-    head.position.set(px, GRASS_Y + 2.0, YARD.zBack + 0.1)
-    fenceGroup.add(head)
-    gateLamps.push(head)
-  }
-
-  // ---------------- 石板路（从水线 → 院门 → 台阶） ----------------
-  const stoneMats = ['#c9c2b2', '#b8b2a2', '#d5cec0', '#a8a496', '#cfc6b4', '#b9b8a6'].map(
-    (c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.92, flatShading: true })
-  )
-  const mossMat = new THREE.MeshStandardMaterial({ color: '#8f9b76', roughness: 0.95, flatShading: true })
-  const stoneGeo = new THREE.CylinderGeometry(1, 1.05, 1, 7)
-  {
-    // 路径点：沙滩 → 院门 → 房子台阶
-    const pts = [
-      new THREE.Vector3(-0.6, 0, -29),
-      new THREE.Vector3(0.9, 0, -22),
-      new THREE.Vector3(-0.8, 0, -16),
-      new THREE.Vector3(0.2, 0, -11.2),
-      new THREE.Vector3(0, 0, -6.5),
-      new THREE.Vector3(0, 0, 0.2),
-      new THREE.Vector3(0, 0, 2.2),
-    ]
-    const curve = new THREE.CatmullRomCurve3(pts)
-    const N = 46
-    for (let i = 0; i <= N; i++) {
-      const t = i / N
-      const p = curve.getPoint(t)
-      const tan = curve.getTangent(t)
-      const side = new THREE.Vector3(-tan.z, 0, tan.x).normalize()
-      const r = Math.hypot(p.x, p.z)
-      const onGrass = r < GRASS_R * 0.95 && p.z > -22
-      const baseY = onGrass ? GRASS_Y + 0.03 : 0.14
-      // 主石板：每排 2 块
-      for (const s of [-1, 1]) {
-        if (Math.random() < 0.12) continue
-        const off = s * rand(0.3, 0.46)
-        const px = p.x + side.x * off + rand(-0.07, 0.07)
-        const pz = p.z + side.z * off + rand(-0.07, 0.07)
-        const rr = rand(0.22, 0.38)
-        const slab = new THREE.Mesh(stoneGeo, Math.random() < 0.18 ? mossMat : pick(stoneMats))
-        slab.position.set(px, baseY + 0.04, pz)
-        slab.scale.set(rr, 0.1, rr * rand(0.78, 1.18))
-        slab.rotation.y = rand(Math.PI * 2)
-        slab.receiveShadow = true
-        group.add(slab)
-      }
-      // 中缝小碎石
-      if (i % 2 === 0) {
-        for (let k = 0; k < 3; k++) {
-          const off = rand(-0.2, 0.2)
-          const px = p.x + side.x * off
-          const pz = p.z + side.z * off
-          const ps = rand(0.05, 0.11)
-          const peb = new THREE.Mesh(stoneGeo, pick(stoneMats))
-          peb.position.set(px, baseY + 0.02, pz)
-          peb.scale.set(ps, 0.04, ps * rand(0.8, 1.2))
-          group.add(peb)
-        }
-      }
-      // 路缘石（每隔一段放一对略大的石头，看得出是「修过的路」）
-      if (i % 3 === 0) {
-        for (const s of [-1, 1]) {
-          const off = s * rand(0.62, 0.78)
-          const px = p.x + side.x * off
-          const pz = p.z + side.z * off
-          const kerb = new THREE.Mesh(stoneGeo, pick(stoneMats))
-          kerb.position.set(px, baseY + 0.05, pz)
-          const kr = rand(0.14, 0.22)
-          kerb.scale.set(kr, 0.12, kr * rand(0.9, 1.3))
-          kerb.rotation.y = rand(Math.PI * 2)
-          group.add(kerb)
-        }
-      }
+  const obstacles=[...garden.clearings,{x:-2.22,z:.97,r:.49},{x:2.22,z:.97,r:.49}]
+  function pushOut(p) {
+    for(const o of obstacles) {
+      const dx=p.x-o.x,dz=p.z-o.z,dist=dx*dx+dz*dz
+      if(dist>=o.r*o.r) continue
+      if(dist<1e-8) p.x=o.x+o.r
+      else {const k=o.r/Math.sqrt(dist);p.x=o.x+dx*k;p.z=o.z+dz*k}
     }
   }
-
-  // ---------------- 房子后面的阔叶树 ----------------
-  {
-    const spots = []
-    let guard = 0
-    while (spots.length < 9 && guard < 300) {
-      guard++
-      const x = rand(-15, 15)
-      const z = rand(13, 26)
-      if (Math.abs(x) < 10.9 && Math.abs(z - HOUSE_Z) < 7.8) continue
-      if (Math.hypot(x, z) > GRASS_R - 1.5) continue
-      if (spots.some((s) => Math.hypot(s.x - x, s.z - z) < 4.2)) continue
-      spots.push({ x, z })
-      const tree = makeBroadleafTree({ scale: rand(0.95, 1.35) })
-      tree.position.set(x, GRASS_Y, z)
-      tree.rotation.y = rand(Math.PI * 2)
-      group.add(tree)
-    }
-    // 房子两侧再补 2 棵，让后面不空
-    for (const [x, z] of [[-10.5, 12.5], [10.5, 12.8]]) {
-      const tree = makeBroadleafTree({ scale: rand(1.0, 1.25) })
-      tree.position.set(x, GRASS_Y, z)
-      tree.rotation.y = rand(Math.PI * 2)
-      group.add(tree)
-    }
+  let locked=false,open=0
+  function update(dt,player,k,cam,time=0) {
+    const distance=cam?Math.hypot(cam.x-HOME.x,cam.z-HOME.z):0
+    const p=player&&toLocal(player.x,player.z)
+    const near=!!p&&!locked&&Math.hypot(p.x,p.z-front)<6.5
+    open+=((near?1:0)-open)*Math.min(1,dt*(locked?8:3.2))
+    gate(open,k);villa.setNight(k);garden.lod(distance,time);animateCrabs(dt,time,distance)
+    if(distance>67) villa.close.visible=false
+    else if(distance<61) villa.close.visible=true
   }
-
-  // ---------------- 房子周围的椰子树 ----------------
-  {
-    const spots = []
-    let guard = 0
-    while (spots.length < 11 && guard < 400) {
-      guard++
-      const a = rand(Math.PI * 2)
-      const r = rand(14, R - 6)
-      const x = Math.cos(a) * r
-      const z = Math.sin(a) * r
-      // 避开房子、院子、石板路
-      if (Math.abs(x) < 13.5 && z > -12 && z < 19) continue
-      if (Math.abs(x) < 3.2 && z < 6) continue
-      if (spots.some((s) => Math.hypot(s.x - x, s.z - z) < 4.0)) continue
-      spots.push({ x, z })
-      const palm = makePalm({ scale: rand(0.85, 1.25) })
-      palm.position.set(x, 0.16, z)
-      palm.rotation.y = rand(Math.PI * 2)
-      group.add(palm)
-      // 沙滩边的椰子树下面撒两个椰子（细节）
-      if (Math.random() < 0.5) {
-        for (let k = 0; k < 2; k++) {
-          const nut = new THREE.Mesh(
-            new THREE.SphereGeometry(rand(0.16, 0.22), 8, 6),
-            new THREE.MeshStandardMaterial({ color: '#7a5a34', roughness: 0.9 })
-          )
-          const na = rand(Math.PI * 2)
-          nut.position.set(x + Math.cos(na) * rand(0.4, 1.1), 0.24, z + Math.sin(na) * rand(0.4, 1.1))
-          group.add(nut)
-        }
-      }
-    }
-  }
-
-  // ---------------- 院子里 / 房子周围的花草 ----------------
-  {
-    const flowerColors = ['#ff6f91', '#ffd166', '#ff5d5d', '#ffb3d1', '#fff2a8', '#c77dff', '#ff8f4d']
-    const stemMat = new THREE.MeshStandardMaterial({ color: '#3f8f4a', roughness: 0.9 })
-    // 花圃：院子两侧各一条
-    const beds = [
-      { x0: -7.6, x1: -5.6, z0: -9.6, z1: -2.0 },
-      { x0: 5.6, x1: 7.6, z0: -9.6, z1: -2.0 },
-    ]
-    for (const bed of beds) {
-      for (let i = 0; i < 26; i++) {
-        const x = rand(bed.x0, bed.x1)
-        const z = rand(bed.z0, bed.z1)
-        const h = rand(0.35, 0.62)
-        const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.035, h, 5), stemMat)
-        stem.position.set(x, GRASS_Y + h / 2, z)
-        group.add(stem)
-        const col = pick(flowerColors)
-        const petal = new THREE.Mesh(
-          new THREE.SphereGeometry(rand(0.1, 0.16), 7, 6),
-          new THREE.MeshStandardMaterial({ color: col, roughness: 0.72, emissive: col, emissiveIntensity: 0.16 })
-        )
-        petal.position.set(x, GRASS_Y + h, z)
-        petal.scale.y = 0.75
-        group.add(petal)
-        // 叶子
-        const leaf = new THREE.Mesh(new THREE.SphereGeometry(rand(0.1, 0.16), 6, 5), stemMat)
-        leaf.position.set(x + rand(-0.14, 0.14), GRASS_Y + h * 0.45, z + rand(-0.14, 0.14))
-        leaf.scale.set(1.4, 0.35, 0.9)
-        group.add(leaf)
-      }
-    }
-    // 房子两侧灌木球 + 院子里的盆栽
-    const bushMat = new THREE.MeshStandardMaterial({ color: '#3d8a48', roughness: 0.88, flatShading: true })
-    for (const [bx, bz, bs] of [
-      [-7.0, 4.6, 1.0], [7.0, 4.6, 1.05], [-9.4, 0.5, 0.85], [9.4, 0.5, 0.9],
-      [-6.4, -11.6, 0.8], [6.4, -11.6, 0.85],
-    ]) {
-      const bush = new THREE.Mesh(new THREE.IcosahedronGeometry(bs, 1), bushMat)
-      bush.position.set(bx, GRASS_Y + bs * 0.62, bz)
-      bush.scale.set(1, 0.78, 1)
-      bush.castShadow = true
-      group.add(bush)
-    }
-    // 碎石点缀
-    for (let i = 0; i < 26; i++) {
-      const a = rand(Math.PI * 2)
-      const r = rand(6, GRASS_R - 2)
-      const x = Math.cos(a) * r
-      const z = Math.sin(a) * r + 2
-      if (Math.abs(x) < 2.2 && z > -12 && z < 8) continue
-      const rock = new THREE.Mesh(new THREE.IcosahedronGeometry(rand(0.2, 0.5), 0), new THREE.MeshStandardMaterial({
-        color: pick(['#b9b3a4', '#a8a496', '#c8c2b2']), roughness: 0.94, flatShading: true,
-      }))
-      rock.position.set(x, GRASS_Y + 0.08, z)
-      rock.scale.y = 0.6
-      rock.rotation.set(rand(3), rand(3), rand(3))
-      group.add(rock)
-    }
-  }
-
-  // ---------------- 岛周的彩色珊瑚 / 海草（浅水装饰） ----------------
-  {
-    const coralMat = new THREE.MeshStandardMaterial({
-      vertexColors: true, roughness: 0.6, emissive: '#ffffff', emissiveIntensity: 0.16, flatShading: true,
-    })
-    const palette = ['#ff7ab6', '#ff9f68', '#ffd166', '#7ce0c3', '#8ea6ff', '#c98bff', '#ff6b6b']
-
-    /** 随机拼一株珊瑚，返回带顶点色的合并几何 */
-    const makeCoralGeo = () => {
-      const base = new THREE.Color(pick(palette))
-      const parts = []
-      const n = Math.round(rand(3, 6))
-      for (let i = 0; i < n; i++) {
-        const h = rand(0.5, 1.25)
-        const cone = new THREE.CylinderGeometry(0.05, 0.13, h, 5).toNonIndexed()
-        cone.translate(rand(-0.26, 0.26), h / 2, rand(-0.26, 0.26))
-        parts.push(cone)
-      }
-      const bulb = new THREE.IcosahedronGeometry(rand(0.32, 0.55), 0).toNonIndexed()
-      bulb.translate(0, 0.26, 0)
-      parts.push(bulb)
-      // 统一刷顶点色（每根枝条略带色差）
-      for (const g2 of parts) {
-        const cnt = g2.attributes.position.count
-        const arr = new Float32Array(cnt * 3)
-        const c = base.clone().offsetHSL(rand(-0.04, 0.04), 0, rand(-0.05, 0.09))
-        for (let i = 0; i < cnt; i++) {
-          arr[i * 3] = c.r
-          arr[i * 3 + 1] = c.g
-          arr[i * 3 + 2] = c.b
-        }
-        g2.setAttribute('color', new THREE.BufferAttribute(arr, 3))
-        if (g2.attributes.uv) g2.deleteAttribute('uv')
-        if (g2.attributes.normal) g2.deleteAttribute('normal')
-      }
-      return mergeGeometries(parts, false)
-    }
-
-    for (let i = 0; i < 52; i++) {
-      const a = rand(Math.PI * 2)
-      const r = rand(R + 2, R + 22)
-      const m = new THREE.Mesh(makeCoralGeo(), coralMat)
-      m.position.set(Math.cos(a) * r, -rand(0.3, 1.7), Math.sin(a) * r)
-      m.rotation.y = rand(Math.PI * 2)
-      m.scale.setScalar(rand(0.9, 1.9))
-      group.add(m)
-    }
-
-    // 浅水海草簇（颜色靠实例顶点色 × 材质色，简单起见逐株给颜色）
-    const weedGeo = makeSeagrassGeo(6, 0.9)
-    const weedColors = ['#57c98a', '#7ad6a4', '#4fb37c', '#a8e06a', '#6fd0c0']
-    for (let i = 0; i < 76; i++) {
-      const a = rand(Math.PI * 2)
-      const r = rand(R + 1.5, R + 16)
-      const c = new THREE.Color(pick(weedColors))
-      const w = new THREE.Mesh(weedGeo, new THREE.MeshStandardMaterial({
-        vertexColors: true, roughness: 0.8, side: THREE.DoubleSide,
-        color: '#ffffff', emissive: c.clone().multiplyScalar(0.5), emissiveIntensity: 0.5,
-      }))
-      w.position.set(Math.cos(a) * r, -rand(0.4, 1.5), Math.sin(a) * r)
-      w.rotation.y = rand(Math.PI * 2)
-      w.scale.setScalar(rand(0.9, 1.7))
-      group.add(w)
-    }
-  }
-
-  // ---------------- 对外接口 ----------------
-  const gateOpenRef = { v: 0 }   // 0 关 / 1 开
-  let gateLocked = false         // 宵禁锁：天黑前进院后锁门，天亮才解锁
-
-  /** 宵禁：锁门 / 天亮解锁 */
-  function setGateLocked(v) {
-    if (gateLocked === !!v) return
-    gateLocked = !!v
-  }
-
-  /** 世界坐标 → 岛内局部坐标 */
-  function toLocal(x, z) {
-    const dx = x - HOME.x
-    const dz = z - HOME.z
-    const c = Math.cos(ry)
-    const s = Math.sin(ry)
-    // 逆旋转（ry 为绕 Y 的旋转角）
-    return { x: dx * c - dz * s, z: dx * s + dz * c }
-  }
-  function toWorld(lx, lz) {
-    const c = Math.cos(ry)
-    const s = Math.sin(ry)
-    return { x: HOME.x + lx * c + lz * s, z: HOME.z - lx * s + lz * c }
-  }
-
-  /** 是否在「安全区」：宽松判定，院子范围再外扩一圈（含门前的过渡地带） */
-  function isInsideYard(x, z) {
-    const l = toLocal(x, z)
-    return (
-      l.x > -HOME.yardHalfW && l.x < HOME.yardHalfW &&
-      l.z > HOME.yardHalfD * -1.15 && l.z < HOME.yardHalfD * 0.62
-    )
-  }
-
-  /**
-   * 是否真正「进了院子」：严格按栅栏围墙判定
-   * —— 玩家还在门外（墙上/墙外）时不算，锁门要用这个，
-   *    否则人还没进门就把门关死，玩家会被关在外面被海啸卷走。
-   */
-  function isInsideWalls(x, z) {
-    const l = toLocal(x, z)
-    return l.x > YARD.x0 && l.x < YARD.x1 && l.z > YARD.zBack && l.z < YARD.zFront
-  }
-
-  /** 每帧：栅栏门感应 + 夜间灯光 */
-  function update(dt, playerPos, nightK) {
-    // 门：靠近门口 6m 内自动打开；宵禁锁上时永远不开（也关死）
-    let near = false
-    if (playerPos && !gateLocked) {
-      const l = toLocal(playerPos.x, playerPos.z)
-      const gateL = { x: 0, z: YARD.zBack }
-      near = Math.hypot(l.x - gateL.x, l.z - gateL.z) < 6.5
-    }
-    const target = gateLocked ? 0 : (near ? 1 : 0)
-    // 锁门时立刻关死（不再慢慢合拢），避免玩家趁开门动画溜出去
-    if (gateLocked) gateOpenRef.v += (target - gateOpenRef.v) * Math.min(1, dt * 8)
-    else gateOpenRef.v += (target - gateOpenRef.v) * Math.min(1, dt * 3.2)
-    const k = gateOpenRef.v
-    // 两扇门向外（朝海）旋开
-    gatePivotL.rotation.y = -k * 1.35
-    gatePivotR.rotation.y = k * 1.35
-
-    // 夜灯
-    const lk = Math.max(0, Math.min(1, nightK))
-    villa.lampLight.intensity = 5.2 * lk
-    villa.doorLight.intensity = 3.6 * lk
-    villa.lampGlassMat.emissiveIntensity = 0.22 + 1.05 * lk
-    for (const h of gateLamps) h.material.emissiveIntensity = 0.16 + 1.05 * lk
-    // 夜里草坪压一点饱和度，避免夜景里绿得发光
-    grassMat.color.setRGB(
-      1 - lk * 0.42,
-      1 - lk * 0.30,
-      1 - lk * 0.16,
-    )
-  }
-
-  return {
-    group,
-    center: { x: HOME.x, z: HOME.z },
-    radius: R,
-    houseBoxLocal,
-    houseWorld: toWorld(houseBoxLocal.x, houseBoxLocal.z),
-    doorLocal: { x: 0, z: YARD.zFront - 1.0 },
-    gateLocal: { x: 0, z: YARD.zBack },
-    toLocal,
-    toWorld,
-    isInsideYard,
-    isInsideWalls,
-    update,
-    setGateLocked,
-    get gateLocked() { return gateLocked },
-    yardWalls: YARD_WALLS,
-    get gateOpen() { return gateOpenRef.v },
-    villa,
-  }
+  return {group,center:{x:HOME.x,z:HOME.z},radius:HOME.beachRadius,villa,
+    houseBoxLocal:{...VILLA,hw:VILLA.hw+.47,hd:VILLA.hd+.49},houseWorld:toWorld(0,VILLA.z),
+    gateLocal:{x:0,z:front},doorLocal:{x:0,z:1.32},yardWalls,toLocal,toWorld,groundY,pushOut,
+    update,isInsideWalls,isInsideYard:isInsideWalls,setGateLocked(v){locked=!!v},
+    canCrossGate(x){
+      const clearance=yard.gate*(1-Math.cos(open*1.45))-.26
+      return !locked && Math.abs(x)<Math.min(yard.gate-.47,clearance)
+    },
+    get gateLocked(){return locked},get gateOpen(){return open}}
 }

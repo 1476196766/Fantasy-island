@@ -20,7 +20,7 @@ import { createShellField } from './shells.js'
 import { createPebbleField, createCoralStickField, createCrabField } from './beachProps.js'
 import { BOAT_LEN, BOAT_HALF_W } from './boat.js'
 import { makePalm, makeSeagrassGeo, makeKelpGeo, getPalmMaterial, getBroadleafMaterial } from './flora.js'
-import { createShopVilla } from './villa.js'
+import { createBoutique, scatterMarketStars } from './seaBoutique.js'
 import { dressCoast } from './coastModels.js'
 import { reef } from './reef.js'
 import { createHomeIsland, HOME } from './homeIsland.js'
@@ -468,8 +468,7 @@ export function createOcean(scene) {
     const lowSun = clamp(1 - Math.abs(elev) / 0.30, 0, 1) * clamp((elev + 0.10) / 0.14, 0, 1)
     lastDayF = dayF
     lastNightK = nightK
-    homeIsland?.villa?.group.userData.building?.setNight(nightK)
-    coastShop?.userData.building?.setNight(nightK)
+    coastShop?.setNight(nightK)
     lastLowSun = lowSun
 
     // 太阳方位：拉扁一点，让它在岛正上方的天幕里横移
@@ -1245,6 +1244,11 @@ export function createOcean(scene) {
   // ==================== 椰林（程序化：弯曲树干 + 羽状复叶 + 椰子） ====================
   {
     const shopC = { x: ISLAND_POS.x - 6.5, z: ISLAND_POS.z + 4 }
+    shopPosOut = shopC
+    coastShop = createBoutique()
+    coastShop.position.set(shopC.x, .30, shopC.z)
+    islandGroup.add(coastShop)
+    shopBoxOut = { ...shopC, hw: 10.28, hd: 6.42, obstacles: coastShop.obstacles }
     // 石子小路中线（提前定义：椰树不能种在路中间）
     const PATH_XZ = [
       [-3.0, ISLAND_POS.z - 33],
@@ -1276,6 +1280,7 @@ export function createOcean(scene) {
       palm.rotation.y = rand(Math.PI * 2)
       islandGroup.add(palm)
     }
+    scatterMarketStars(islandGroup, ISLAND_POS, groundY, placed)
   }
 
   // ==================== 浅滩水下花园（参考图里岛缘五颜六色的水生植物） ====================
@@ -1851,7 +1856,7 @@ export function createOcean(scene) {
     getBroadleafMaterial().userData.uTime.value = time
 
     // 家的栅栏门感应 + 夜间灯具
-    if (homeIsland) homeIsland.update(dt, homePlayerPos, lastNightK)
+    if (homeIsland) homeIsland.update(dt, homePlayerPos, lastNightK, camPos, time)
 
     // 粉红章鱼：装饰物，缓慢摆腕
     for (const oc of octopuses) oc.update(dt, time)
@@ -2164,14 +2169,8 @@ export function createOcean(scene) {
         chair.position.set(cx + out.x * 1.17, chair.position.y, cz + out.y * 1.17)
         coastProps.push({ name: 'sun-lounger', old: chair, width: 1.03, depth: 2.2, yaw: Math.PI / 2 - a0, ground: (groundY(chair.position.x, chair.position.z) ?? sand) - 0.025 })
       }
-      // ---------- 商店：一层蓝白大平房（正面朝向沙滩，门楣上挂大招牌） ----------
-      const shopPos = { x: P.x - 6.5, z: P.z + 4 }
-      const villa = createShopVilla()
-      coastShop = villa
-      villa.position.set(shopPos.x, 0.16, shopPos.z)
-      islandGroup.add(villa)
-      shopPosOut = shopPos
-      shopBoxOut = { x: shopPos.x, z: shopPos.z - 0.1, hw: 9.88, hd: 6.03 }
+      // The boutique is already accessible even before prop downloads finish.
+      const shopPos = shopPosOut
 
       // 别墅门前的货摊：木箱 + 木桶 + 小货架，强化“这就是商店”的氛围
       {
@@ -2182,7 +2181,7 @@ export function createOcean(scene) {
           crate.position.set(shopPos.x + cx, 0.16 + s / 2, shopPos.z + cz)
           crate.rotation.y = rand(-0.4, 0.4)
           islandGroup.add(crate)
-          coastProps.push({ name: s > 0.8 ? 'fish-crate-catch' : 'apple-crate', old: crate, width: s, depth: s, yaw: Math.PI + crate.rotation.y, ground: 0.16 })
+          coastProps.push({ name: s > 0.8 ? 'fish-crate-catch' : 'apple-crate', old: crate, width: s, depth: s, yaw: Math.PI + crate.rotation.y, ground: groundY(shopPos.x + cx, shopPos.z + cz) })
         }
         for (const [bx, bz] of [[-10.7, -3.4], [10.7, -3.4]]) {
           const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.46, 0.95, 12), barrelMat)
@@ -2195,7 +2194,7 @@ export function createOcean(scene) {
           hoop.rotation.x = Math.PI / 2
           hoop.position.set(shopPos.x + bx, 0.85, shopPos.z + bz)
           islandGroup.add(hoop)
-          coastProps.push({ name: 'rum-barrel', old: barrel, extra: hoop, width: 0.85, depth: 1.35, yaw: Math.PI, ground: 0.16 })
+          coastProps.push({ name: 'rum-barrel', old: barrel, extra: hoop, width: 0.85, depth: 1.35, yaw: Math.PI, ground: groundY(shopPos.x + bx, shopPos.z + bz) })
         }
       }
 
@@ -2363,7 +2362,7 @@ export function createOcean(scene) {
     } catch (e) {
       console.warn('环境 GLB 加载失败（保留程序化环境）:', e)
     }
-    await dressCoast(loader, baseUrl, homeIsland, coastShop, coastProps, crabFields, islandGroup)
+    await dressCoast(loader, baseUrl, coastProps, crabFields, islandGroup)
     coastProps.length = 0
   }
 
@@ -2392,7 +2391,7 @@ export function createOcean(scene) {
       avoid: (x, z) => distToPathPt(x, z) < 2.6,
     })
     scene.add(shopShells)
-    // 家岛：草坪 19.6，沙滩到 36
+    // 家岛：避开草地边缘和正面的石板路。
     const homeShells = createShellField({
       count: 108,
       cx: HOME.x,
@@ -2400,13 +2399,17 @@ export function createOcean(scene) {
       rMin: 21.5,
       rMax: 34.5,
       groundY: (x, z) => groundY(x, z),
+      avoid: (x,z) => {
+        const l = homeIsland.toLocal(x,z)
+        return (Math.abs(l.x) < 2 && l.z < 0) || homeIsland.groundY(x,z) > .18
+      },
     })
     scene.add(homeShells)
   }
 
   // ==================== 家岛沙滩：小石块 ====================
   {
-    // 撒在草坪（19.6）以外的沙地上，避开从水线通往院门的石板路
+    // 在外围沙地上散布，避开从水线通往院门的石板路
     const pebbles = createPebbleField({
       count: 132,
       cx: HOME.x,
@@ -2442,24 +2445,7 @@ export function createOcean(scene) {
     scene.add(coralSticks)
   }
 
-  // ==================== 家岛沙滩：小螃蟹 ====================
-  {
-    const crabs = createCrabField({
-      count: 8,
-      cx: HOME.x,
-      cz: HOME.z,
-      rMin: 22.5,
-      rMax: 31.5,
-      groundY: (x, z) => groundY(x, z),
-      avoid: (x, z) => {
-        const l = homeIsland.toLocal(x, z)
-        return Math.abs(l.x) < 2.6 && l.z < 4.5
-      },
-      walkRatio: 0.72,
-    })
-    scene.add(crabs)
-    crabFields.push(crabs)
-  }
+  // 家岛的螃蟹由 homeIsland 以四组实例驱动，商店岛保留原有模型。
 
   // ==================== 商店岛沙滩：小石块 ====================
   {
@@ -2547,21 +2533,13 @@ export function createOcean(scene) {
       const bump =
         Math.sin(lx * 0.22) * Math.cos(ly * 0.19) * 0.18 +
         Math.sin(lx * 0.55 + 1.2) * 0.06
-      return 0.14 + bump * Math.max(0, 1 - dd * 0.9)
+      const sand = 0.14 + bump * Math.max(0, 1 - dd * 0.9)
+      const gx = x-GRASS_CX, gy = GRASS_CZ-z, a = Math.atan2(gy,gx)
+      const edge = 17*(1 + .15*Math.sin(a*3+.6) + .09*Math.sin(a*7+2.1) + .05*Math.sin(a*11+4.4))
+      return Math.hypot(gx,gy) < edge ? Math.max(.30,sand) : sand
     }
-    // 家岛：草坪（y=0.30）+ 外围沙滩
-    if (homeIsland) {
-      const l = homeIsland.toLocal(x, z)
-      const rGrass = Math.hypot(l.x, l.z - 2)
-      if (rGrass < 19.6) return 0.30
-      if (Math.hypot(l.x, l.z) < HOME.beachRadius + 2) {
-        const bump =
-          Math.sin(l.x * 0.2) * Math.cos(l.z * 0.17) * 0.16 +
-          Math.sin(l.x * 0.5 + 0.4) * 0.05
-        return 0.14 + bump
-      }
-    }
-    return null
+    // 别墅台阶、草地和沙滩共用家岛的地表采样。
+    return homeIsland ? homeIsland.groundY(x, z) : null
   }
 
   return {

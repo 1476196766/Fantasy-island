@@ -1,32 +1,14 @@
 import * as THREE from 'three'
-import { harbourBuilding } from './harbour.js'
 
-// All placements are local to the existing collision / interaction frames.
-export async function dressCoast(loader, base, home, shop, props, fields, island) {
+// The two buildings are permanent; only replace the beach props.
+export async function dressCoast(loader, base, props, fields, island) {
   const jobs = new Map()
   function place(name, apply) {
     if (!jobs.has(name)) jobs.set(name, [])
     jobs.get(name).push(apply)
   }
-  const { group, lampLight, doorLight } = home.villa
-  const house = harbourBuilding(false)
-  house.position.y = 0.14
-  group.clear().add(house, lampLight, doorLight)
-  group.userData.building = house
-  lampLight.position.set(-3.2, 3.8, -6.45).multiply(house.scale)
-  doorLight.position.set(3.1, 2.45, -6.36).multiply(house.scale)
-  if (shop) {
-    const store = harbourBuilding(true)
-    const sign = shop.getObjectByName('shop-sign')
-    shop.clear().add(store)
-    shop.userData.building = store
-    if (sign) {
-      sign.scale.setScalar(0.8)
-      sign.position.set(0, 4.53, -6.68)
-      store.add(sign)
-    }
-  }
-  for (const group of [island, home.group]) {
+  {
+    const group = island
     for (const palm of group.children.filter(o => o.name === 'palm')) {
       palm.geometry.computeBoundingBox()
       const h = palm.geometry.boundingBox.getSize(new THREE.Vector3()).y

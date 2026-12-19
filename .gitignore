@@ -43,3 +43,6 @@ devlog.txt
 
 # 联机测试构建目录
 dist-net
+
+# 发布构建目录（Vite 重新生成，不入库）
+/dist-publish/

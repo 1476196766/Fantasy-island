@@ -11,6 +11,8 @@ import { FishingGame } from './game/engine.js'
 import { pauseAudio, setGameVolume } from './game/audio.js'
 import { TOOL_LEVELS, MYSTIC } from './game/config.js'
 import CapsulePuzzle from './components/CapsulePuzzle.vue'
+import BoutiqueShop from './components/BoutiqueShop.vue'
+import { FURNITURE, shelfAt } from './game/market.js'
 import StartScene from './components/StartScene.vue'
 import MermaidRealm from './components/MermaidRealm.vue'
 import MultiplayerLobby from './components/MultiplayerLobby.vue'
@@ -19,7 +21,13 @@ import { createMultiplayerClient } from './game/multiplayer.js'
 const canvasRef = ref(null)
 const phase = ref('menu') // menu=开始界面 playing=游戏中 paused=暂停
 const shopOpen = ref(false)
-const nearShopTip = ref(false) // 玩家靠近岛上商店
+const roomKind = ref('')
+const interaction = ref('')
+const shelf = computed(() => ['gear', 'furniture'].includes(interaction.value) ? interaction.value : '')
+const hints = { 'enter-shop':'进入蓝潮精品店', 'enter-home':'进入住宅', gear:'挑选渔具', furniture:'挑选家具', exit:'出门' }
+const purchasePending = ref(0)
+let orderSerial = 0
+let partnerShelf = ''
 
 // ---------- 联机（好友房间） ----------
 const mp = reactive({
@@ -41,6 +49,7 @@ const partnerEcon = reactive({ gold: 0, toolLevel: 0, alive: false }) // 竞争�
 
 // 游戏状态（engine 直接读写）
 const state = reactive({
+  furniture: [],
   gold: 0,
   fishCount: 0,
   toolLevel: 0, // 单线渔具等级（已解锁到第几级）：0徒手 1鱼竿 2鱼饵 3鱼枪 4渔网 5黄金渔网
@@ -319,24 +328,18 @@ function shakeScreen() {
 }
 
 // ---------- 界面控制 ----------
-/**
- * 商店面板随时可以打开「看看」——玩家在海上有时候就想知道下一级要多少钱。
- * 但真正的购买/升级必须人站在摊子跟前：不在商店范围内时，面板里所有
- * 购买按钮都是灰的，点了只提示「要走到商店门口」。这样既不剥夺「查价」
- * 的便利，也拦住了隔着半张地图远程升级。
- */
+function closeShop() {
+  if (!shopOpen.value) return
+  shopOpen.value = false
+  game?.setControlLock(false)
+}
 function toggleShop() {
   if (phase.value !== 'playing') return
-  if (shopOpen.value) {
-    shopOpen.value = false
-    game?.setControlLock(false)
-    return
-  }
+  if (shopOpen.value) return closeShop()
+  if (game?.controlLocked || game?.dying || gameOver.value || mermaidRealm.value || enteringMystic.value) return
+  toolsOpen.value = false
   shopOpen.value = true
   game?.setControlLock(true)
-  if (!nearShopTip.value) {
-    showToast('⚒️ 这里只能看看价目，购买要走到渔具摊跟前（Tab 打开）', 'info')
-  }
 }
 
 const confirmRestart = ref(false)
@@ -344,7 +347,9 @@ const quality = ref('balanced')
 const qualityOptions = { eco: '节能', balanced: '均衡', high: '高清' }
 const upgradeGap = computed(() => Math.max(0, (toolNext.value?.cost ?? 0) - state.gold))
 const objective = computed(() => {
+  if (roomKind.value === 'home') return state.furniture.length ? `珊瑚湾 · 家中已布置 ${state.furniture.length} 件商品` : '新居还空着，去蓝顶精品店选购家具吧'
   if (tsunamiWarn.value > 0 || nightWarning.value > 0) return '尽快回家，进入院子避险'
+  if (roomKind.value === 'shop') return '蓝潮精品店 · 靠近货架按 Tab 选购，回到箭头地垫出门'
   if (mp.started && mp.mode === 'race') {
     if (raceResult.value?.isWinner) return '你已获胜！驶向迷雾中的时空漩涡，进入人鱼王国'
     if (raceResult.value || mp.raceLost) {
@@ -352,7 +357,7 @@ const objective = computed(() => {
       return '好友已换齐全部渔具，可打开暂停菜单选择“再来一局”'
     }
     if (!toolNext.value) return '你已换齐全部渔具！'
-    return `比好友先换齐全部渔具：${toolNext.value.name} · ${upgradeGap.value ? `还差 ${upgradeGap.value} 金币` : nearShopTip.value ? '按 Tab 升级' : '金币已够，去渔具摊升级'}`
+    return `比好友先换齐全部渔具：${toolNext.value.name} · ${upgradeGap.value ? `还差 ${upgradeGap.value} 金币` : '金币已够，去蓝顶精品店升级'}`
   }
   if (mp.started && mp.mode === 'coop') {
     if (state.mysticOpen) return '和好友一起把船开到时空漩涡旁，两人一起驶入'
@@ -361,7 +366,7 @@ const objective = computed(() => {
   if (state.mysticOpen) return '驶向迷雾中的时空隧道'
   if (state.capsule) return '查看时光胶囊，寻找隧道入口'
   if (!toolNext.value) return '查看时光胶囊拼图'
-  if (!upgradeGap.value) return nearShopTip.value ? `按 Tab 升级${toolNext.value.name}` : '金币已足够，靠岸后前往渔具摊'
+  if (!upgradeGap.value) return '金币已足够，去蓝顶精品店的渔具架升级'
   if (!state.fishCount) return '靠近鱼群，让鱼进入捕捞圈后按空格'
   return `${toolNext.value.name} · 还差 ${upgradeGap.value} 金币`
 })
@@ -405,7 +410,10 @@ function restart() {
   confirmRestart.value = false
   uiTimers.clear()
   toolGained.value = pendingFragment.value = null
-  toolGainActive.value = nearShopTip.value = nightPenalty.value = shaking.value = false
+  toolGainActive.value = nightPenalty.value = shaking.value = false
+  interaction.value = roomKind.value = partnerShelf = ''
+  purchasePending.value = 0
+  state.furniture = []
   damageFlash.value = 0
   toast.value = ''
   catchFeed.value = []
@@ -447,39 +455,42 @@ function restart() {
   game?.setControlLock(false)
 }
 
-function buyUpgrade() {
-  const nextLv = state.toolLevel + 1
-  const nextInfo = TOOL_LEVELS[nextLv]
-  if (!nextInfo) return
-  // 互助联机的好友：没有金币支配权，向房主申请用共享金币升级
+function checkout(section, target) {
+  if (!shopOpen.value || phase.value !== 'playing' || purchasePending.value || !shelf.value || shelf.value !== section) return
+  if (game.interior?.interactionAt(game.boat.player.position) !== section) return
   if (mp.started && mp.mode === 'coop' && mp.role === 'guest') {
-    if (!nearShopTip.value) { showToast('要走到商店门口才能购买（靠近渔具摊按 Tab）', 'error'); return }
-    if (state.gold < nextInfo.cost) { showToast(`金币不足（需要 ${nextInfo.cost}）`, 'error'); return }
-    if (netBuyPending) { showToast('正在等待房主确认升级…', 'info'); return }
-    netBuyPending = true
-    sendNet({ t: 'buy' })
-    showToast('已向房主申请用共享金币升级…', 'info')
+    const order = ++orderSerial
+    purchasePending.value = order
+    sendPoseNow()
+    sendNet({ t: 'buy', section, target, order })
     cancelUi(netBuyTimer)
     netBuyTimer = scheduleUi(() => {
-      if (netBuyPending) { netBuyPending = false; showToast('房主暂时没有响应，请稍后再试', 'error') }
+      if (purchasePending.value !== order) return
+      purchasePending.value = 0
+      showToast('房主暂未响应，请核对已有物品再试', 'error')
     }, 5000)
     return
   }
-  // 先立「演出中」的标记：engine 会同步回调 onFragment，不然拼图会抢在渔具卡片前面弹出来
-  toolGainActive.value = true
-  const res = game?.buyUpgrade()
-  if (!res || !res.ok) {
-    toolGainActive.value = false
-    if (res) showToast(res.msg, 'error')
+  if (section === 'furniture') {
+    const res = game.buyFurniture(target)
+    showToast(res.msg, res.ok ? 'success' : 'error')
     return
   }
-  // 先演「获得渔具」，演完再弹时光胶囊碎片
-  shopOpen.value = false
-  toolGained.value = {
-    ...nextInfo,
-    icon: toolIcon(nextLv),
-    prevRadius: (TOOL_LEVELS[nextLv - 1] || TOOL_LEVELS[0]).radius,
+  const previous = state.toolLevel
+  toolGainActive.value = true
+  const res = game.buyUpgrade({ target })
+  if (!res.ok) {
+    toolGainActive.value = false
+    return showToast(res.msg, 'error')
   }
+  presentUpgrade(res.info, previous)
+}
+
+function presentUpgrade(info, previous) {
+  shopOpen.value = toolsOpen.value = false
+  game?.setControlLock(true)
+  toolGainActive.value = true
+  toolGained.value = { ...info, icon: toolIcon(info.level), prevRadius: TOOL_LEVELS[previous].radius, gained: info.level - previous }
   cancelUi(toolGainTimer)
   toolGainTimer = scheduleUi(dismissToolGain, 1900)
 }
@@ -668,7 +679,6 @@ let roomAttempt = 0            // 创建/加入的尝试编号：离开大厅后
 let netAccum = 0
 let lastWaitToast = 0
 let lastRematchAt = 0
-let netBuyPending = false      // 互助好友：升级请求等待房主确认
 let netBuyTimer = 0
 let pendingUpgradeBy = null    // 房主代好友升级时，用于把 upgraded 消息记到好友名下
 const partnerPose = { x: 0, z: 0, yaw: 0, sp: 0, at: 0, realm: 0, initialized: false }
@@ -822,7 +832,7 @@ function beginNetMatch(mode) {
   mp.raceLost = false
   raceResult.value = null
   racePending.value = null
-  netBuyPending = false
+  purchasePending.value = 0
   partnerEcon.gold = 0
   partnerEcon.toolLevel = 0
   partnerEcon.alive = false
@@ -860,7 +870,7 @@ function resetMpLobby() {
   mp.busy = false
   mp.error = ''
   mp.raceLost = false
-  netBuyPending = false
+  purchasePending.value = 0
   cancelUi(netBuyTimer)
   partnerPose.initialized = false
   partnerPose.at = 0
@@ -889,6 +899,8 @@ function leaveNetSession() {
   if (mp.open && !wasStarted) mp.open = false
   if (wasStarted && (phase.value === 'paused' || phase.value === 'playing')) {
     confirmRestart.value = false
+    closeShop()
+    game?.leaveInterior()
     phase.value = 'menu'
     game?.setPaused(true)
   }
@@ -905,7 +917,7 @@ function onNetPeerLeft(info = {}) {
     mp.busy = false
     raceResult.value = null
     racePending.value = null
-    netBuyPending = false
+    purchasePending.value = 0
     cancelUi(netBuyTimer)
     partnerPose.initialized = false
     partnerPose.at = 0
@@ -942,6 +954,7 @@ function sendEcon() {
     by: mp.id,
     gold: state.gold,
     fishCount: state.fishCount,
+    furniture: mp.mode === 'coop' ? [...state.furniture] : undefined,
     toolLevel: state.toolLevel,
     fragments: state.fragments,
     capsule: !!state.capsule,
@@ -972,6 +985,10 @@ function sendPose() {
   } else if (game.enteringMystic) {
     msg.rm = 2
   }
+  if (game.interior?.kind === 'shop') {
+    msg.shopX = game.boat.player.position.x
+    msg.shopZ = game.boat.player.position.z
+  }
   mpClient.send(msg)
 }
 function sendPoseNow() {
@@ -992,11 +1009,12 @@ function onNetMessage(msg) {
     case 'pose': onNetPose(msg); break
     case 'econ': onNetEcon(msg); break
     case 'gold': onNetGold(msg); break
-    case 'buy': onNetBuy(); break
-    case 'buy-denied':
-      netBuyPending = false
+    case 'buy': onNetBuy(msg); break
+    case 'receipt':
+      if (!mp.started || mp.role !== 'guest' || mp.mode !== 'coop' || !purchasePending.value || msg.order !== purchasePending.value) return
+      purchasePending.value = 0
       cancelUi(netBuyTimer)
-      showToast(msg.msg || '暂时无法升级', 'error')
+      if (!msg.ok || msg.section === 'furniture') showToast(msg.msg, msg.ok ? 'success' : 'error')
       break
     case 'upgraded': onNetUpgraded(msg); break
     case 'mystic': onNetMystic(msg); break
@@ -1007,6 +1025,7 @@ function onNetMessage(msg) {
 }
 
 function onNetPose(msg) {
+  partnerShelf = shelfAt(msg.shopX, msg.shopZ)
   partnerPose.x = +msg.x || 0
   partnerPose.z = +msg.z || 0
   partnerPose.yaw = +msg.yaw || 0
@@ -1038,6 +1057,13 @@ function onNetEcon(msg) {
     state.toolLevel = Number(msg.toolLevel) || 0
     state.fragments = Number(msg.fragments) || 0
     state.capsule = !!msg.capsule
+    if (Array.isArray(msg.furniture)) {
+      const ids = FURNITURE.filter(f => msg.furniture.includes(f.id)).map(f => f.id)
+      if (ids.length !== state.furniture.length || ids.some(id => !state.furniture.includes(id))) {
+        state.furniture = ids
+        game?.interior?.syncFurniture(ids, game.boat.player.position)
+      }
+    }
     if (state.toolLevel > prevLv) state.activeTool = state.toolLevel
     if (state.activeTool > state.toolLevel) state.activeTool = state.toolLevel
     if (msg.mysticOpen && !state.mysticOpen) {
@@ -1064,21 +1090,30 @@ function onNetGold(msg) {
   }
 }
 
-/** 互助：房主替好友用共享金币升级（好友已在自己那边的商店旁） */
-function onNetBuy() {
+/** 互助结算只接受商品编号；房主依据当前库存和等级重新报价。 */
+function onNetBuy({ section, target, order }) {
   if (!(mp.started && mp.mode === 'coop' && mp.role === 'host')) return
+  const receipt = result => sendNet({ t:'receipt', order, section, ok:result.ok, msg:result.msg })
+  if (!['gear','furniture'].includes(section) || section !== partnerShelf || !partnerPose.initialized || performance.now() - partnerPose.at > 3000) {
+    return receipt({ ok:false, msg:'请走近对应货架后再试' })
+  }
   const who = mp.partner?.name || mp.partner?.id || '好友'
+  if (section === 'furniture') {
+    const res = game.buyFurniture(target, { shared:true })
+    receipt(res)
+    if (res.ok) showToast(`${who} 买了${res.info.name}，已送到家中`, 'success')
+    return
+  }
+  if (!Number.isInteger(target)) return receipt({ ok:false, msg:'请选择有效渔具' })
   pendingUpgradeBy = who
   let res
   try {
-    res = game.buyUpgrade({ shared: true, silent: true })
+    res = game.buyUpgrade({ shared:true, silent:true, target })
   } finally {
     pendingUpgradeBy = null
   }
-  if (!res?.ok) {
-    sendNet({ t: 'buy-denied', msg: res?.msg || '暂时无法升级' })
-    return
-  }
+  receipt(res)
+  if (!res.ok) return
   showToast(`🤝 ${who} 用共享金币升级了「${res.info?.name || '渔具'}」`, 'success')
   if (state.capsule && res.info?.level >= FRAG_TOTAL) {
     scheduleUi(() => showToast('🧩 时光胶囊已集齐！和好友一起去神秘海域的漩涡吧', 'success'), 2200)
@@ -1090,23 +1125,16 @@ function onNetUpgraded(msg) {
   if (!mp.started) return
   if (mp.mode === 'coop') {
     if (mp.role !== 'guest') return
-    netBuyPending = false
-    cancelUi(netBuyTimer)
-    const lv = Number(msg.level) || 0
+    const lv = Number(msg.level)
     const info = TOOL_LEVELS[lv]
-    if (!info) return
-    shopOpen.value = false
-    toolsOpen.value = false
-    toolGainActive.value = true
-    toolGained.value = {
-      ...info,
-      icon: toolIcon(lv),
-      prevRadius: (TOOL_LEVELS[lv - 1] || TOOL_LEVELS[0]).radius,
+    if (!info || !lv) return
+    if (lv >= FRAG_TOTAL) capsuleReadyToPlay = true
+    if (gameOver.value || drowning.value || mermaidRealm.value || puzzleOpen.value || (shopOpen.value && shelf.value === 'furniture')) {
+      showToast(`共享渔具已升级至${info.name}，碎片 ${lv}/${FRAG_TOTAL}`, 'success')
+      return
     }
     pendingFragment.value = { index: lv, total: FRAG_TOTAL, toolName: info.name }
-    if (lv >= FRAG_TOTAL) capsuleReadyToPlay = true
-    cancelUi(toolGainTimer)
-    toolGainTimer = scheduleUi(dismissToolGain, 1900)
+    presentUpgrade(info, TOOL_LEVELS[msg.previous] ? msg.previous : lv - 1)
     return
   }
   if (msg.by && msg.by !== mp.id) {
@@ -1155,7 +1183,7 @@ function resetNetRematch() {
   raceResult.value = null
   racePending.value = null
   mp.raceLost = false
-  netBuyPending = false
+  purchasePending.value = 0
   partnerEcon.gold = 0
   partnerEcon.toolLevel = 0
   partnerEcon.alive = false
@@ -1194,6 +1222,7 @@ function onNetEconomyChanged(reason, d, meta) {
       sendNet({
         t: 'upgraded',
         level: lv,
+        previous: meta?.previous,
         name: TOOL_LEVELS[lv]?.name || `Lv.${lv}`,
         by: pendingUpgradeBy || mp.id,
         byName: pendingUpgradeBy || mp.id,
@@ -1256,7 +1285,10 @@ onMounted(() => {
         baitActive.value = active
         baitTimeLeft.value = sec
       },
-      onNearShop: (v) => (nearShopTip.value = v),
+      shopIsOpen: () => shopOpen.value,
+      closeShop,
+      onInteraction: action => { interaction.value = action },
+      onRoom: kind => { roomKind.value = kind; toolsOpen.value = false },
       onDamage,
       onDayTime,
       onTsunamiWarning,
@@ -1341,9 +1373,9 @@ onBeforeUnmount(() => {
       <div class="hud-left">
         <button
           class="shop-btn"
-          :class="{ far: !nearShopTip }"
+          :class="{ far: !shelf }"
           @click="toggleShop"
-          :title="nearShopTip ? '渔具商店（购买/升级道具）' : '渔具商店（远处只能查看价目，购买需靠近摊位）'"
+          :title="shelf ? '挑选货架商品' : '蓝潮精品店 · 查看渔具和家具价目'"
         >⚒️ 商店</button>
         <div class="stat gold">
           💰 {{ state.gold }} <span class="stat-label">金币</span>
@@ -1374,7 +1406,7 @@ onBeforeUnmount(() => {
         <span class="np-room">房间 <b>{{ mp.code }}</b></span>
         <span class="np-me">我 <b>{{ mp.id }}</b></span>
         <span class="np-foe">好友 <b>{{ mp.partner?.name || '已离开' }}</b></span>
-        <span v-if="mp.mode === 'coop'" class="np-extra">💰 金币共享 · 渔具共升</span>
+        <span v-if="mp.mode === 'coop'" class="np-extra">💰 共享金币、渔具和家具</span>
         <span v-else class="np-extra">好友渔具 Lv.{{ partnerEcon.toolLevel }}/{{ TOOL_LEVELS.length - 1 }}<template v-if="partnerEcon.alive"> · 💰 {{ partnerEcon.gold }}</template></span>
       </div>
     </transition>
@@ -1627,7 +1659,7 @@ onBeforeUnmount(() => {
 
     <!-- 顶部提示 -->
     <transition name="fade">
-      <div v-if="toast" class="toast" :class="toastType">{{ toast }}</div>
+      <div v-if="toast" class="toast" role="status" :class="[toastType, { shopping: shopOpen }]">{{ toast }}</div>
     </transition>
 
     <!-- ==================== 获得渔具（升级演出） ==================== -->
@@ -1645,6 +1677,7 @@ onBeforeUnmount(() => {
               +{{ (toolGained.radius - toolGained.prevRadius).toFixed(1) }}
             </span>
             <span>每次 {{ toolGained.maxCatch }} 条</span>
+            <span>碎片 +{{ toolGained.gained }}</span>
           </div>
           <div class="tg-next">时光胶囊碎片 · 即将显现</div>
         </div>
@@ -1652,81 +1685,13 @@ onBeforeUnmount(() => {
       </div>
     </transition>
 
-    <!-- ==================== 商店（单线升级路线） ==================== -->
     <transition name="fade">
-      <div v-if="shopOpen" class="overlay shop-screen">
-        <div class="card shop-card">
-          <div class="shop-head">
-            <h2>渔具商店</h2>
-            <span class="shop-gold">💰 {{ state.gold }} 金币</span>
-            <button class="btn-close" @click="toggleShop">✕</button>
-          </div>
-
-          <!-- 远处打开：只能看，不能买 -->
-          <div v-if="!nearShopTip" class="shop-far-tip">
-            🚫 你不在渔具摊旁边 —— 这里只能查看价目。走到岛上摊位跟前（按 Tab 打开）才能购买 / 升级。
-          </div>
-
-          <!-- 升级路线图 -->
-          <div class="roadmap">
-            <div
-              v-for="(lv, i) in TOOL_LEVELS"
-              :key="lv.level"
-              class="road-node"
-              :class="{ cur: i === state.toolLevel, done: i < state.toolLevel }"
-            >
-              <div class="road-icon">{{ ['✋', '🎣', '🍤', '🪝', '🕸️', '👑'][i] }}</div>
-              <div class="road-name">Lv.{{ i }} {{ lv.name }}</div>
-              <div class="road-detail">
-                范围 {{ lv.radius }}m · {{ lv.maxCatch }} 条/次
-              </div>
-            </div>
-          </div>
-
-          <!-- 当前工具与下一级 -->
-          <div class="shop-current">
-            <div class="cur-card">
-              <div class="cur-title">当前渔具</div>
-              <div class="cur-name">{{ toolInfo.name }}</div>
-              <div class="cur-desc">
-                捕捉半径 <b>{{ toolInfo.radius.toFixed(1) }}m</b> · 一次 <b>{{ toolInfo.maxCatch }}</b> 条
-                <span v-if="toolInfo.bait"> · 可撒鱼饵</span>
-              </div>
-            </div>
-            <div v-if="toolNext" class="next-card">
-              <div class="cur-title">下一级</div>
-              <div class="cur-name next-name">{{ toolNext.name }}</div>
-              <div class="cur-desc">
-                半径 <b>{{ toolNext.radius.toFixed(1) }}m</b> · {{ toolNext.maxCatch }} 条/次
-                <span v-if="toolNext.level === 3"> · 抛竿更远（{{ toolNext.radius }}m）</span>
-                <span v-if="toolNext.bait"> · 解锁鱼饵</span>
-              </div>
-              <button
-                class="btn-buy"
-                :disabled="state.gold < toolNext.cost || !nearShopTip"
-                @click="buyUpgrade"
-              >
-                {{ upgradeGap ? `${toolNext.cost} 金币 · 还差 ${upgradeGap}` : nearShopTip ? `升级 ${toolNext.cost} 金币` : `${toolNext.cost} 金币 · 靠近商店购买` }}
-              </button>
-            </div>
-            <div v-else class="next-card max-card">
-              <div class="cur-title">已满级</div>
-              <div class="cur-name next-name">👑 黄金渔网</div>
-              <div class="cur-desc">你就是这片海最靓的渔夫！</div>
-            </div>
-          </div>
-
-          <p class="shop-tip">
-            提示：Lv0 徒手抓小鱼攒钱 → Lv1 鱼竿范围变大 → Lv2 鱼饵吸引鱼群 → Lv3 高级鱼竿抛得更远 → Lv4 渔网一次捕 5 条 → Lv5 黄金渔网捕 8 条。稀有鱼（鲨鱼、黄金鱼）价值最高！
-          </p>
-        </div>
-      </div>
+      <BoutiqueShop v-if="shopOpen" :state="state" :shelf="shelf" :pending="!!purchasePending"
+        :shared="mp.started && mp.mode === 'coop'" @close="closeShop" @buy="checkout" />
     </transition>
-
-    <!-- 靠近岛上商店提示 -->
     <transition name="fade">
-      <div v-if="nearShopTip && phase === 'playing' && !shopOpen" class="shop-near-tip">
-        按 <b>Tab</b> 进入商店 · 购买 / 升级渔具
+      <div v-if="interaction && phase === 'playing' && !shopOpen && !puzzleOpen && !toolGainActive && !mermaidRealm && !drowning && !gameOver && !capsuleCinema" class="shop-near-tip" :class="{ indoors: roomKind }">
+        按 <b>Tab</b> {{ hints[interaction] }}
       </div>
     </transition>
 
@@ -1737,7 +1702,7 @@ onBeforeUnmount(() => {
         <div class="card">
           <h2 id="pause-title">{{ confirmRestart ? '重新开始？' : '游戏暂停' }}</h2>
           <template v-if="confirmRestart">
-            <p>将清空本局 {{ state.gold }} 金币、渔具升级、胶囊碎片和王国任务进度。此操作无法撤销。</p>
+            <p>将清空本局 {{ state.gold }} 金币、住宅家具、渔具升级、胶囊碎片和王国任务进度。此操作无法撤销。</p>
             <button class="btn-primary" @click="confirmRestart = false">取消</button>
             <button class="btn-secondary reset-action" @click="restart">清空本局并重开</button>
           </template>
@@ -1749,7 +1714,7 @@ onBeforeUnmount(() => {
             <label class="sound-setting">音量 <input type="range" min="0" max="100" v-model.number="volume"> {{ volume }}%</label>
             <label class="shake-setting"><input type="checkbox" v-model="shakeEnabled"> 画面震动</label>
             <p v-if="mermaidRealm">WASD 游动 · Shift 加速 · 按住鼠标中键转视角 · 滚轮缩放 · Tab 潜水<br>Q 上浮 · E 下潜 · 按住空格拾取，单按开门</p>
-            <p v-else>WASD 移动 · Shift 加速 · 按住鼠标中键转视角<br>空格捕鱼 · 1–6 换渔具 · Z 投饵<br>上岛后按 Tab 切视角，靠近渔具摊时打开商店</p>
+            <p v-else>WASD 移动 · Shift 加速 · 按住鼠标中键转视角<br>空格捕鱼 · 1–6 换渔具 · Z 投饵<br>岛上 Tab 切视角，靠近蓝顶商店或红顶住宅正门时按 Tab 进屋<br>室内靠近货架按 Tab 购物，回到箭头地垫按 Tab 出门</p>
             <details class="model-credits">
               <summary>模型来源与鱼类原型</summary>
               <p>海滩道具、椰树、螃蟹、木船、小丑鱼、海龟与大白鲨来自 Grab3D（CC0）。海滨商店、别墅与彩色珊瑚使用本项目自制模型。</p>
@@ -2502,6 +2467,15 @@ onBeforeUnmount(() => {
   font-size: 14px;
   z-index: 30;
 }
+.toast.shopping {
+  z-index: 42;
+  bottom: 1.2%;
+  width: max-content;
+  max-width: 90%;
+  text-align: center;
+  background: #07344a;
+  pointer-events: none;
+}
 .toast.success {
   border-color: rgba(120, 235, 160, 0.55);
   color: #d2ffd9;
@@ -2883,6 +2857,7 @@ onBeforeUnmount(() => {
   box-shadow: 0 8px 34px rgba(0, 40, 90, 0.6);
   pointer-events: none;
 }
+.shop-near-tip.indoors { bottom: 4%; padding: 8px 20px; font-size: 14px; }
 .shop-near-tip b {
   color: #ffd43b;
   font-size: 19px;

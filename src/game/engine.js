@@ -14,6 +14,8 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js'
 import { OCEAN, FISH_TYPES, TOOL_LEVELS, MYSTIC } from './config.js'
 import { createOcean } from './ocean.js'
+import { IslandInterior } from './islandInterior.js'
+import { FURNITURE, upgradeQuote } from './market.js'
 import { BOAT_CUT_GLSL } from './water.js'
 import { createFishingFX } from './fishingShader.js'
 import { installObjectShaders, updateObjectShaders } from './objectShaders.js'
@@ -299,7 +301,8 @@ export class FishingGame {
     this.islandAvoid = { x: 0, z: 120, r: 48 }
     this.landed = false
     this.firstPerson = false   // 岛上第一人称视角（Tab 切换）
-    this.nearShop = false      // 玩家是否靠近岛上商店（Tab 打开购买升级）
+    this.interior = null
+    this.interaction = ''
     this.playerOnBoardPos = new THREE.Vector3(0, 0.80, -0.1)
     this.followTarget = new THREE.Vector3(0, 0, 0)
     this.walkPhase = 0
@@ -669,9 +672,14 @@ export class FishingGame {
       }
       if (k === 'tab') {
         e.preventDefault()
-        // 商店区域内：Tab 打开/关闭购买升级界面
-        if (this.nearShop) {
-          this.hooks.toggleShop()
+        if (this.hooks.shopIsOpen?.()) return this.hooks.toggleShop()
+        if (!this.running || this.controlLocked || this.dying || this.gameOver || this.enteringMystic) return
+        this.updateShopProximity()
+        if (this.interaction === 'exit') return this.leaveInterior()
+        if (this.interaction === 'enter-shop' || this.interaction === 'enter-home') return this.enterInterior()
+        if (this.interior) {
+          if (this.interaction) this.hooks.toggleShop()
+          else this.hooks.toast?.('走到箭头地垫处按 Tab 出门', 'info')
           return
         }
         // 岛上（非商店区）：切换第一/第三人称视角；海面上 Tab 无效
@@ -684,6 +692,10 @@ export class FishingGame {
       }
       if (k === 'escape') { e.preventDefault(); this.hooks.togglePause(); return }
       if (this.controlLocked) return
+      if (this.interior) {
+        if (['w','a','s','d','shift'].includes(k)) this.keys.add(k)
+        return
+      }
       // 数字键 1-6：快速切换已拥有的渔具
       if (k >= '1' && k <= '6') {
         const idx = Number(k) - 1
@@ -747,6 +759,7 @@ export class FishingGame {
         this.kingdom.drag(dx, dy)
         return
       }
+      if (this.interior) return this.interior.drag(dx, dy)
       this.camYaw -= dx * 0.0055
       this.camPitch = clamp(this.camPitch + dy * 0.0045, -0.12, 1.15)
     }
@@ -766,12 +779,14 @@ export class FishingGame {
       }
       if (this.controlLocked || !this.running) return
       e.preventDefault()
+      if (this.interior) return this.interior.zoom(e.deltaY)
       this.camDist = clamp(this.camDist + e.deltaY * 0.014, this.camMinDist, this.camMaxDist)
     }
     this.onContextMenu = (e) => e.preventDefault()
     this.onResize = () => {
       const w = this.canvas.clientWidth || window.innerWidth || 1
       const h = this.canvas.clientHeight || window.innerHeight || 1
+      this.interior?.resize(w / h)
       this.camera.aspect = w / h
       this.camera.updateProjectionMatrix()
       const ratio = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(this.pixelBudget / Math.max(1, w * h)))
@@ -815,6 +830,24 @@ export class FishingGame {
       const t = this.simTime
       this.hooks.onFrame?.(dt)
 
+      if (this.interior) {
+        const room = this.interior
+        if (this.running && !this.controlLocked) {
+          this.updateDayCycle(dt)
+          this.updateTsunami(dt)
+          if (this.interior === room) {
+            room.walk(this.boat, this.keys, dt)
+            this.updateShopProximity()
+          }
+        }
+        if (this.interior === room) {
+          this.boat.update(t, dt)
+          room.frame(this.boat.player.position, this.dayStageAt(this.dayCycle) === 'night')
+          updateObjectShaders(t)
+          this.composer.render()
+          return
+        }
+      }
       if (this.dying) {
         // 死亡动画：镜头被浪卷走，其余逻辑冻结
         try {
@@ -1140,6 +1173,7 @@ export class FishingGame {
 
   /** 玩家此刻是否「安全到家」：真正跨进了院子围墙里（站在门外不算） */
   isPlayerAtHome() {
+    if (this.interior) return this.interior.kind === 'home'
     const home = this.ocean.home
     if (!home) return false
     const p = this.landed ? this.boat.player.position : this.boatPos
@@ -1256,6 +1290,8 @@ export class FishingGame {
   // ==================== 死亡动画：被海浪卷入深海 ====================
   startDeath() {
     if (this.dying || this.gameOver) return
+    this.leaveInterior()
+    this.setInteraction('')
     this.dying = true
     this.deathT = 0
     this.keys.clear()
@@ -1359,6 +1395,8 @@ export class FishingGame {
   }
 
   reset() {
+    this.leaveInterior()
+    this.state.furniture = []
     this.boatPos.set(0, 0, 0)
     this.boatYaw = 0
     this.boatSpeed = 0
@@ -1399,7 +1437,7 @@ export class FishingGame {
     this.renderPass.camera = this.camera
     this.boat.player.visible = true
     this.boat.setCinematic?.(false)
-    this.nearShop = false
+    this.setInteraction('')
     this.kingdom?.reset()
     this._realmViaHotkey = false
     this._realmReturnPose = null
@@ -1491,6 +1529,7 @@ export class FishingGame {
   }
 
   dispose() {
+    this.leaveInterior()
     cancelAnimationFrame(this.rafId)
     this.removeRemotePlayer()
     window.removeEventListener('keydown', this.onKeyDown)
@@ -1506,6 +1545,7 @@ export class FishingGame {
     this.canvas.removeEventListener('wheel', this.onWheel)
     this.canvas.removeEventListener('contextmenu', this.onContextMenu)
     this.scene.traverse((o) => {
+      if (o.isInstancedMesh) o.dispose()
       if (o.geometry) o.geometry.dispose()
       if (o.material) {
         const mats = Array.isArray(o.material) ? o.material : [o.material]
@@ -1976,6 +2016,9 @@ export class FishingGame {
   }
 
   shortcutEnterRealm() {
+    this.leaveInterior()
+    this.setInteraction('')
+    if (this.hooks.shopIsOpen?.()) this.hooks.closeShop?.()
     if (!this.boat) return
     // 记下当前位置：回来时若没被迷雾挡在反侧，就原样回到这里
     this._realmReturnPose = { x: this.boatPos.x, z: this.boatPos.z, yaw: this.boatYaw, capsule: false }
@@ -2133,21 +2176,66 @@ export class FishingGame {
     if (pose.snapped) this.camPitch = 0.5
   }
 
+  setInteraction(action) {
+    if (this.interaction === action) return
+    this.interaction = action
+    this.hooks.onInteraction?.(action)
+  }
+
   updateShopProximity() {
-    const sp = this.ocean.shopPos
-    if (sp && this.landed && this.landedIsland === 'shop') {
-      const p = this.boat.player.position
-      const dx = p.x - sp.x
-      const dz = p.z - sp.z
-      const near = Math.sqrt(dx * dx + dz * dz) < 16
-      if (near !== this.nearShop) {
-        this.nearShop = near
-        this.hooks.onNearShop?.(near)
+    let action = ''
+    const p = this.boat.player.position
+    if (this.interior) action = this.interior.interactionAt(p)
+    else if (this.landed && !this.dying && !this.mermaidRealm && !this.enteringMystic) {
+      const home = this.ocean.home, shop = this.ocean.shopBox
+      if (this.landedIsland === 'shop' && shop) {
+        const dist = shop.z - shop.hd - p.z
+        if (Math.abs(p.x - shop.x) <= 2.9 && dist >= -.1 && dist <= 4.2) action = 'enter-shop'
+      } else if (this.landedIsland === 'home' && home) {
+        const local = home.toLocal(p.x, p.z), door = home.doorLocal
+        if (Math.abs(local.x-door.x) <= 2.75 && local.z <= door.z+.4 && local.z >= door.z-3.6) action = 'enter-home'
       }
-    } else if (this.nearShop) {
-      this.nearShop = false
-      this.hooks.onNearShop?.(false)
     }
+    this.setInteraction(action)
+  }
+
+  enterInterior() {
+    if (this.interior || !this.landed || this.controlLocked) return
+    this.updateShopProximity()
+    if (!['enter-shop','enter-home'].includes(this.interaction)) return
+    const kind = this.landedIsland, player = this.boat.player
+    const room = new IslandInterior(kind, this.camera.aspect, this.state.furniture)
+    this.outdoorPose = { parent: player.parent, position: player.position.clone(), rotation: player.rotation.clone(), visible: player.visible }
+    this.releaseControls()
+    this.interior = room
+    room.scene.add(player)
+    player.visible = true
+    player.position.set(0, .66, 3.97)
+    player.rotation.set(0, Math.PI, 0)
+    this.boat.setRun?.(false)
+    room.frame(player.position)
+    this.renderPass.scene = room.scene
+    this.renderPass.camera = room.camera
+    this.hooks.onRoom?.(kind)
+    this.updateShopProximity()
+  }
+
+  leaveInterior() {
+    if (!this.interior) return
+    const player = this.boat.player, saved = this.outdoorPose
+    saved.parent.add(player)
+    player.position.copy(saved.position)
+    player.rotation.copy(saved.rotation)
+    player.visible = saved.visible
+    this.boat.setRun?.(false)
+    this.interior.dispose()
+    this.interior = this.outdoorPose = null
+    this.renderPass.scene = this.scene
+    this.renderPass.camera = this.camera
+    this.releaseControls()
+    this.hooks.closeShop?.()
+    this.hooks.onRoom?.('')
+    this.updateShopProximity()
   }
 
   /** 上岛：船自动停靠到沙滩边缘（海边），人物下船步行 */
@@ -2237,14 +2325,6 @@ export class FishingGame {
     // 走路动画：外部模型自带跑步动作，岛上移动时播放；没有模型时用旧的弹跳
     const heroReady = this.boat.isHeroReady ? this.boat.isHeroReady() : false
     this.walkPhase += dt * (heroReady ? 0 : moving ? (sprint ? 15 : 9) : 0)
-    // 脚底贴地：按当前所在位置取沙滩 / 草坪高度
-    const gY = this.ocean.groundY ? this.ocean.groundY(this.boat.player.position.x, this.boat.player.position.z) : null
-    const aimY = (gY == null ? OCEAN.seaLevel + 0.14 : gY) + PLAYER_FOOT_H
-    this.playerGroundY = this.playerGroundY == null
-      ? aimY
-      : this.playerGroundY + (aimY - this.playerGroundY) * Math.min(1, dt * 10)
-    const bounce = heroReady ? 0 : moving ? Math.abs(Math.sin(this.walkPhase)) * (sprint ? 0.11 : 0.07) : 0
-    this.boat.player.position.y = this.playerGroundY + bounce
     this.boat.player.rotation.z = heroReady ? 0 : moving ? Math.sin(this.walkPhase) * 0.05 : 0
     if (this.boat.setRun) this.boat.setRun(moving, sprint ? 1.4 : 0.9)
     // 限制在岛内（沙滩范围内，可走到海边船旁）
@@ -2259,23 +2339,20 @@ export class FishingGame {
     }
     // 商店别墅是实心建筑：人物撞上去会被挡住，不会穿墙
     const sb = this.ocean.shopBox
-    if (sb) {
-      const dx = this.boat.player.position.x - sb.x
-      const dz = this.boat.player.position.z - sb.z
-      if (Math.abs(dx) < sb.hw && Math.abs(dz) < sb.hd) {
-        const ox = sb.hw - Math.abs(dx)
-        const oz = sb.hd - Math.abs(dz)
-        if (ox < oz) {
-          this.boat.player.position.x = sb.x + Math.sign(dx || 1) * (sb.hw + 0.5)
-        } else {
-          this.boat.player.position.z = sb.z + Math.sign(dz || 1) * (sb.hd + 0.5)
-        }
+    if (sb && this.landedIsland === 'shop') {
+      const p = this.boat.player.position
+      const block = (x,z,hw,hd) => {
+        const dx = p.x - x, dz = p.z - z
+        if (Math.abs(dx) >= hw || Math.abs(dz) >= hd) return
+        if (hw - Math.abs(dx) < hd - Math.abs(dz)) p.x = x + Math.sign(dx || 1)*hw
+        else p.z = z + Math.sign(dz || 1)*hd
       }
+      for (const [x,z,w,d] of sb.obstacles || []) block(sb.x+x, sb.z+z, w,d)
+      block(sb.x,sb.z,sb.hw,sb.hd)
     }
     // 自家别墅同样是实心建筑
     const home = this.ocean.home
     if (home && this.landedIsland === 'home') {
-      const hb = home.houseWorld
       const halfW = home.houseBoxLocal.hw
       const halfD = home.houseBoxLocal.hd
       // 房子是旋转过的，先换算到岛内局部坐标
@@ -2287,19 +2364,22 @@ export class FishingGame {
         const oz = halfD - Math.abs(dz)
         let nlx = lp.x
         let nlz = lp.z
-        if (ox < oz) nlx = home.houseBoxLocal.x + Math.sign(dx || 1) * (halfW + 0.3)
-        else nlz = home.houseBoxLocal.z + Math.sign(dz || 1) * (halfD + 0.3)
+        // 碰撞盒已经包含人物半径；沿墙滑动时不要每帧弹回 30 厘米。
+        if (ox < oz) nlx = home.houseBoxLocal.x + Math.sign(dx || 1) * halfW
+        else nlz = home.houseBoxLocal.z + Math.sign(dz || 1) * halfD
         const wp = home.toWorld(nlx, nlz)
         this.boat.player.position.x = wp.x
         this.boat.player.position.z = wp.z
       }
     }
-    // 院子栅栏碰撞：四周实心，只有「门口（宵禁时封死）」和「前院开口」能过
+    // 家岛：椰树、廊柱和闭合围栏。唯一出口是临海的感应门。
     if (home && this.landedIsland === 'home') {
       const lp = home.toLocal(this.boat.player.position.x, this.boat.player.position.z)
       const lq = home.toLocal(prevWX, prevWZ)
-      let nlx = lp.x
-      let nlz = lp.z
+      const corrected = { ...lp }
+      home.pushOut(corrected)
+      let nlx = corrected.x
+      let nlz = corrected.z
       for (const w of home.yardWalls) {
         const cur = w.axis === 'x' ? nlx : nlz
         const old = w.axis === 'x' ? lq.x : lq.z
@@ -2313,11 +2393,8 @@ export class FishingGame {
         if (crossOther < lo || crossOther > hi) continue
         let pass = false
         if (w.gate) {
-          // 栅栏门：开口 3.4m，只有锁门时才封死
-          pass = !home.gateLocked && Math.abs(crossOther) < 1.5
-        } else if (w.gapFrom != null) {
-          // 前院开口
-          pass = crossOther > w.gapFrom && crossOther < w.gapTo
+          // 门板打开的实际宽度减掉角色半径，未完全打开时也能从中间进出。
+          pass = home.canCrossGate(crossOther)
         }
         if (!pass) {
           // 撞墙：退回到墙面外 0.25m
@@ -2335,7 +2412,16 @@ export class FishingGame {
     // 栅栏门感应需要知道玩家位置
     this.ocean.setHomePlayerPos(this.boat.player.position.x, this.boat.player.position.z)
 
-    // 走路弹跳动画（y 已在移动段设置，这里仅保持）
+    // 碰撞修正后再取脚下高度，避免隔着廊柱或墙踩上高一级台阶。
+    const pos = this.boat.player.position
+    const gY = this.ocean.groundY?.(pos.x, pos.z) ?? (OCEAN.seaLevel + 0.14)
+    const aimY = gY + PLAYER_FOOT_H
+    const steppingUp = this.landedIsland === 'home' && aimY > this.playerGroundY && gY > .31
+    this.playerGroundY = this.playerGroundY == null || steppingUp
+      ? aimY
+      : this.playerGroundY + (aimY - this.playerGroundY) * Math.min(1, dt * 10)
+    const bounce = heroReady ? 0 : moving ? Math.abs(Math.sin(this.walkPhase)) * (sprint ? 0.11 : 0.07) : 0
+    pos.y = this.playerGroundY + bounce
     this.followTarget.copy(this.boat.player.position)
 
     // 回船检测：靠近船 → 上船恢复航行
@@ -3318,14 +3404,15 @@ export class FishingGame {
    * silent = true 时不弹拼图/胶囊演出，由联机界面统一提示。
    */
   buyUpgrade(opts = {}) {
-    // 兜底：不在商店跟前一律不许买（UI 已经挡了一层，这里防脚本/快捷键绕过）
-    if (!opts.shared && !this.nearShop) return { ok: false, msg: '要走到商店门口才能购买（靠近渔具摊按 Tab）' }
+    if (!opts.shared && this.interior?.interactionAt(this.boat.player.position) !== 'gear') return { ok:false, msg:'请走到店内渔具架旁' }
     const lv = this.state.toolLevel
-    const next = TOOL_LEVELS[lv + 1]
-    if (!next) return { ok: false, msg: '已经升到最高等级' }
-    if (this.state.gold < next.cost) return { ok: false, msg: `金币不足（需要 ${next.cost}）` }
-    this.state.gold -= next.cost
-    this.state.toolLevel += 1
+    const target = opts.target === undefined ? lv + 1 : opts.target
+    const quote = upgradeQuote(lv, target)
+    if (!quote) return { ok:false, msg:'该渔具已拥有或不存在' }
+    if (this.state.gold < quote.cost) return { ok:false, msg:`金币不足（需要 ${quote.cost}）` }
+    const next = TOOL_LEVELS[target]
+    this.state.gold -= quote.cost
+    this.state.toolLevel = target
     this.state.activeTool = this.state.toolLevel   // 升级后自动换上新的渔具
     // ---- 时光胶囊：每升一级得到一枚拼图碎片 ----
     const total = MYSTIC.fragmentTotal
@@ -3337,8 +3424,21 @@ export class FishingGame {
     if (!opts.silent) {
       this.hooks.onFragment?.({ index: this.state.fragments, total, toolName: next.name })
     }
-    this.hooks.onEconomyChanged?.('upgrade', -next.cost, { level: this.state.toolLevel, silent: !!opts.silent })
-    return { ok: true, msg: `${next.name} 已解锁！`, info: next }
+    this.hooks.onEconomyChanged?.('upgrade', -quote.cost, { level: target, previous: lv, silent: !!opts.silent })
+    return { ok: true, msg: `${next.name} 已解锁！`, info: next, cost: quote.cost }
+  }
+
+  buyFurniture(id, opts = {}) {
+    if (!opts.shared && this.interior?.interactionAt(this.boat.player.position) !== 'furniture') return { ok:false, msg:'请走到店内家具展台旁' }
+    const item = FURNITURE.find(f => f.id === id)
+    if (!item) return { ok:false, msg:'没有这件家具' }
+    if (this.state.furniture.includes(id)) return { ok:false, msg:'家里已经有这件家具了' }
+    if (this.state.gold < item.price) return { ok:false, msg:`还差 ${item.price-this.state.gold} 金币` }
+    this.state.gold -= item.price
+    this.state.furniture.push(id)
+    this.hooks.onEconomyChanged?.('furniture', -item.price, { id })
+    this.interior?.syncFurniture(this.state.furniture, this.boat.player.position)
+    return { ok:true, info:item, msg:`${item.name} 已送到家中` }
   }
 
   /** 统一的金币变更入口：联机互助时好友端交给房主结算；其余照常本地修改 */
