@@ -20,6 +20,9 @@ import { createMultiplayerClient } from './game/multiplayer.js'
 
 const canvasRef = ref(null)
 const phase = ref('menu') // menu=开始界面 playing=游戏中 paused=暂停
+// 角色 GLB（含跑步动作）与鲨鱼 GLB 就绪前先停在开始界面，避免先看到程序化占位模型
+const assetsLoading = ref(true)
+let modelWaitStart = 0
 const shopOpen = ref(false)
 const roomKind = ref('')
 const interaction = ref('')
@@ -162,6 +165,7 @@ const dayInfo = reactive({
   cycle: 0.3,
   night: false,
   tsunamiIn: null,       // 距海啸登陆秒数（非海啸日为 null）
+  paused: false,         // 在蓝潮精品店内购物时，昼夜与海啸计时暂停
 })
 const nightWarning = ref(0)      // 0 / 30 / 15：只在两个时间点弹一次
 const nightPenalty = ref(false)
@@ -190,6 +194,7 @@ function onDayTime(info) {
   dayInfo.cycle = info.cycle ?? 0
   dayInfo.night = !!info.night
   dayInfo.tsunamiIn = (info.tsunamiIn == null ? null : Math.max(0, info.tsunamiIn))
+  dayInfo.paused = !!info.paused
 }
 function onNightWarning(sec) {
   nightWarning.value = sec || 15
@@ -282,6 +287,16 @@ function scheduleUi(callback, ms) {
 }
 function cancelUi(timer) {
   uiTimers.delete(timer)
+}
+function syncAssetGate() {
+  if (!assetsLoading.value) return
+  if (!modelWaitStart) modelWaitStart = performance.now()
+  if (game?.modelsReady?.()) {
+    assetsLoading.value = false
+  } else if (performance.now() - modelWaitStart > 30000) {
+    assetsLoading.value = false
+    showToast('模型载入较慢，可先进入游戏；载入完成后会自动替换', 'info')
+  }
 }
 function updateUi(dt) {
   if (!uiTimers.size) return
@@ -399,6 +414,7 @@ function backToMenu() {
 }
 
 function startGame() {
+  if (assetsLoading.value) return
   if (gameOver.value) return restart()
   if (!game?.paused) game?.setControlLock(false)
   phase.value = 'playing'
@@ -1278,7 +1294,7 @@ onMounted(() => {
       state,
       toast: showToast,
       onCatch,
-      onFrame: (dt) => { updateUi(dt); netTick(dt); syncRaceResult() },
+      onFrame: (dt) => { updateUi(dt); syncAssetGate(); netTick(dt); syncRaceResult() },
       toggleShop,
       togglePause,
       onBait: (active, sec) => {
@@ -1363,7 +1379,7 @@ onBeforeUnmount(() => {
     <!-- ==================== 开始界面 ==================== -->
     <transition name="fade">
       <div v-if="phase === 'menu'" class="overlay start-screen">
-        <StartScene :resume="!!game?.paused && !gameOver" @start="startGame" @invite="openLobby" />
+        <StartScene :resume="!!game?.paused && !gameOver" :loading="assetsLoading" @start="startGame" @invite="openLobby" />
       </div>
     </transition>
 
@@ -1587,6 +1603,7 @@ onBeforeUnmount(() => {
       </div>
       <div class="day-text">
         <b>{{ stageLabel }}</b>
+        <em v-if="dayInfo.paused" class="clock-paused">⏸ 购物中 · 暂停计时</em>
       </div>
     </div>
 
@@ -2244,6 +2261,8 @@ onBeforeUnmount(() => {
   color: #c85a1c;
   font-weight: 700;
 }
+.day-text em.clock-paused { color: #0f7c78; letter-spacing: 0.2px; }
+.day-hud.night .day-text em.clock-paused { color: #9fe3df; }
 
 /* ---------- 天黑警告 ---------- */
 .night-warning {

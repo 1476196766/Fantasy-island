@@ -813,6 +813,58 @@ export class FishingGame {
     this.canvas.addEventListener('contextmenu', this.onContextMenu)
   }
 
+  /**
+   * 室内独立帧：切到室内场景渲染。
+   * 在「蓝潮海上精品店」购物期间冻结昼夜与海啸计时（天黑、海啸、强风预警都停留在进店那一刻），
+   * 走出商店回到岛上后从原时间点继续；自家住宅照常计时（本来就可躲海啸）。
+   */
+  stepInteriorFrame(dt, t) {
+    const room = this.interior
+    if (!room) return false
+    const shop = room.kind === 'shop'
+    if (this.running && !this.controlLocked) {
+      if (shop) {
+        this.syncPausedDayClock()
+      } else {
+        this.updateDayCycle(dt)
+        this.updateTsunami(dt)
+      }
+      if (this.interior === room) {
+        room.walk(this.boat, this.keys, dt)
+        this.updateShopProximity()
+      }
+    } else if (shop) {
+      this.syncPausedDayClock()
+    }
+    if (this.interior !== room) return false
+    // 打开购买面板（controlLocked）时停住脚步动画，避免人在面板后面原地跑
+    if (this.controlLocked) this.boat.setRun?.(false)
+    this.boat.update(t, dt)
+    room.frame(this.boat.player.position, this.dayStageAt(this.dayCycle) === 'night')
+    updateObjectShaders(t)
+    this.composer.render()
+    return true
+  }
+
+  /** 商店内暂停计时：仍把当前时间同步给 HUD，并标记 paused 供界面显示 */
+  syncPausedDayClock() {
+    this.hooks.onDayTime?.({
+      cycle: this.dayCycle,
+      stage: this.dayStageAt(this.dayCycle),
+      secondsToNight: this.secondsToNight,
+      night: this.dayStageAt(this.dayCycle) === 'night',
+      tsunamiIn: this.tsunamiTimeLeft(),
+      paused: true,
+    })
+  }
+
+  /** 角色 GLB（含跑步动作）与鲨鱼 GLB 是否都已替换掉程序化备用模型 */
+  modelsReady() {
+    const hero = this.boat?.isHeroReady?.() === true
+    const sharks = !this.sharks?.length || this.sharks.every(s => s.usedModel)
+    return hero && sharks
+  }
+
   // ==================== 生命周期 ====================
   startLoop() {
     const animate = () => {
@@ -831,22 +883,7 @@ export class FishingGame {
       this.hooks.onFrame?.(dt)
 
       if (this.interior) {
-        const room = this.interior
-        if (this.running && !this.controlLocked) {
-          this.updateDayCycle(dt)
-          this.updateTsunami(dt)
-          if (this.interior === room) {
-            room.walk(this.boat, this.keys, dt)
-            this.updateShopProximity()
-          }
-        }
-        if (this.interior === room) {
-          this.boat.update(t, dt)
-          room.frame(this.boat.player.position, this.dayStageAt(this.dayCycle) === 'night')
-          updateObjectShaders(t)
-          this.composer.render()
-          return
-        }
+        if (this.stepInteriorFrame(dt, t)) return
       }
       if (this.dying) {
         // 死亡动画：镜头被浪卷走，其余逻辑冻结
@@ -3634,12 +3671,24 @@ export class FishingGame {
         this.redrawPaused = true
       }).catch(error => console.warn(`保留原鱼类模型 ${id}`, error)))
     }
-    try {
-      const gltf = await loader.loadAsync(`${modelBase}shark.glb`)
-      for (const sh of this.sharks) sh.useModel(gltf)
-      console.log('[engine] 鲨鱼模型已启用:', gltf.animations.map((a) => a.name).join(', '))
-    } catch (e) {
-      console.warn('鲨鱼模型加载失败，保留程序化外形:', e)
+    {
+      let sharkGltf = null
+      for (let attempt = 0; attempt < 3 && !sharkGltf; attempt++) {
+        try {
+          sharkGltf = await loader.loadAsync(`${modelBase}shark.glb`)
+        } catch (e) {
+          if (attempt < 2) {
+            console.warn(`[engine] 鲨鱼模型载入失败，第 ${attempt + 1} 次重试`, e)
+            await new Promise(r => setTimeout(r, 650 * (attempt + 1)))
+          } else {
+            console.warn('鲨鱼模型加载失败，保留程序化外形:', e)
+          }
+        }
+      }
+      if (sharkGltf) {
+        for (const sh of this.sharks) sh.useModel(sharkGltf)
+        console.log('[engine] 鲨鱼模型已启用:', sharkGltf.animations.map((a) => a.name).join(', '))
+      }
     }
     await Promise.all([environment, ...upgrades])
     // 异步模型（礁石、鲨鱼）进来后再补一遍着色器

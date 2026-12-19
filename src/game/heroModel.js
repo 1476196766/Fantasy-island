@@ -363,28 +363,42 @@ export function loadHero(url = HERO_URL) {
         .then(obj => build(obj, obj.animations))
         .catch(reject)
     }
-    new GLTFLoader().load(
-      url,
-      async (gltf) => {
-        try {
-          const data = gltf.parser.json
-          const legacy = url === HERO_URL && !data.textures?.length && data.materials?.length === 1 &&
-            data.materials[0].name === 'tripo_mat_a4b0caa1' && data.asset.generator?.startsWith('THREE.GLTFExporter')
-          if (legacy) {
-            const map = await textureReady
-            if (!map) throw new Error('角色贴图加载失败')
-            gltf.scene.traverse(o => {
-              if (o.isMesh) for (const material of [].concat(o.material)) material.map = map
-            })
+    // 网络抖动时先原地重试 GLB（失败会退回体积大得多的 FBX，甚至只剩程序化占位）
+    let glbAttempts = 0
+    const retryOrFbx = (reason) => {
+      glbAttempts++
+      if (glbAttempts < 3) {
+        console.warn(`[hero] GLB 载入失败，第 ${glbAttempts} 次重试`, reason)
+        setTimeout(loadGlb, 650 * glbAttempts)
+      } else {
+        console.warn('[hero] GLB 多次载入失败，回退 FBX', reason)
+        loadFbxFallback()
+      }
+    }
+    const loadGlb = () => {
+      new GLTFLoader().load(
+        url,
+        async (gltf) => {
+          try {
+            const data = gltf.parser.json
+            const legacy = url === HERO_URL && !data.textures?.length && data.materials?.length === 1 &&
+              data.materials[0].name === 'tripo_mat_a4b0caa1' && data.asset.generator?.startsWith('THREE.GLTFExporter')
+            if (legacy) {
+              const map = await textureReady
+              if (!map) throw new Error('角色贴图加载失败')
+              gltf.scene.traverse(o => {
+                if (o.isMesh) for (const material of [].concat(o.material)) material.map = map
+              })
+            }
+            build(gltf.scene, gltf.animations, !!legacy)
+          } catch (e) {
+            retryOrFbx(e)
           }
-          build(gltf.scene, gltf.animations, !!legacy)
-        } catch (e) {
-          console.warn('[hero] GLB 解析失败，回退 FBX', e)
-          loadFbxFallback()
-        }
-      },
-      undefined,
-      loadFbxFallback
-    )
+        },
+        undefined,
+        retryOrFbx
+      )
+    }
+    loadGlb()
   })
 }

@@ -1,7 +1,7 @@
 <script setup>
 import bgUrl from '../assets/menu-bg.jpg'
 
-defineProps({ resume: Boolean })
+defineProps({ resume: Boolean, loading: Boolean })
 defineEmits(['start', 'invite'])
 </script>
 
@@ -28,15 +28,15 @@ defineEmits(['start', 'invite'])
         <h1 class="game-title">奇幻岛屿</h1>
       </div>
       <p class="title-sub">扬 帆 出 海 · 捕 鱼 为 生 · 探 寻 深 海 的 秘 密</p>
-      <button class="btn-start" @click="$emit('start')">
+      <button class="btn-start" :class="{ 'is-loading': loading }" :disabled="loading" @click="$emit('start')">
         <span class="btn-glow" aria-hidden="true"></span>
-        <span class="btn-txt">{{ resume ? '继续冒险' : '开始冒险' }}</span>
+        <span class="btn-txt">{{ loading ? '模型载入中…' : resume ? '继续冒险' : '开始冒险' }}</span>
       </button>
       <button class="btn-invite" data-testid="btn-invite" @click="$emit('invite')">
         <span class="btn-invite-ico" aria-hidden="true">👥</span>
         <span>邀请好友联机</span>
       </button>
-      <p class="start-tip">WASD 航行 · 空格捕鱼 · 升级渔具可解锁神秘海域 · 支持双人联机</p>
+      <p class="start-tip">{{ loading ? '正在载入角色、鲨鱼与海岛模型，请稍候…' : 'WASD 航行 · 空格捕鱼 · 升级渔具可解锁神秘海域 · 支持双人联机' }}</p>
     </div>
   </div>
 </template>
@@ -227,6 +227,7 @@ defineEmits(['start', 'invite'])
   transition: transform 0.2s cubic-bezier(0.2, 1.4, 0.4, 1), box-shadow 0.24s;
   animation: btnIn 0.9s cubic-bezier(0.2, 1.2, 0.3, 1) 0.55s both, btnBreath 3s ease-in-out 1.4s infinite;
 }
+.btn-start:disabled { cursor: progress; filter: saturate(0.72) brightness(0.96); animation: none; }
 .btn-txt {
   position: relative;
   z-index: 2;
