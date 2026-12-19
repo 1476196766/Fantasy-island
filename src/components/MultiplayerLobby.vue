@@ -153,7 +153,7 @@ const isGuest = computed(() => props.mp.role === 'guest')
           <p v-if="mp.error" class="mp-error" data-testid="mp-error">⚠️ {{ mp.error }}</p>
 
           <div class="mp-foot">
-            <span>联机为点对点直连，需要两台电脑都能访问互联网</span>
+            <span>两台电脑都联网即可联机（云端房间中继，无需同一 WiFi）</span>
           </div>
         </template>
 

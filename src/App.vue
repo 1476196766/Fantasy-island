@@ -707,7 +707,7 @@ const partnerPose = { x: 0, z: 0, yaw: 0, sp: 0, at: 0, realm: 0, initialized: f
 
 const NET_ERR = {
   CODE_TAKEN: '这个 6 位房间号已被占用，请换一个数字再创建',
-  NO_ROOM: '没找到这个房间：请确认 6 位房间号和好友屏幕上的一致',
+  NO_ROOM: '没找到这个房间：请确认 6 位房间号和房主屏幕上的一致，且房主已创建房间并停留在大厅等待',
   ROOM_FULL: '这个房间已经满了（最多 2 位玩家）',
   ROOM_CLOSED: '房间已经关闭，请重新创建',
   NET_TIMEOUT: '连接联机服务超时，请检查网络后再试',
