@@ -231,6 +231,11 @@ export class Fish {
 
   static coastModels = new Map()
 
+  /** 程序化鱼在 scale=1 时的模型全长（身体 + 尾鳍）。
+   *  成品模型统一缩放到这个“单位长度”，再交给鱼群组的 this.scale 缩放，
+   *  因此成品鱼与原程序化鱼完全同尺寸，而不是被二次放大。 */
+  static MODEL_LENGTH = 1.875
+
   static registerCoastModel(id, gltf, fish) {
     const model = gltf.scene
     const clip = gltf.animations.find(a => a.name === 'swim')
@@ -239,12 +244,12 @@ export class Fish {
     const bounds = new THREE.Box3().setFromObject(model, true)
     const length = bounds.max.z - bounds.min.z
     if (!(length > 0)) throw Error('鱼体尺寸异常')
-    /* 成品鱼模型统一按「体型档位」定长，而不是所有鱼都拉到 1.75m：
-     * 原来小丑鱼等小型鱼和大型鱼一样长，近看像巨型红鱼，压迫感过强。
-     * 现在 size 1 约 0.62m（小丑鱼/雀鲷等）、size 2 约 0.9m、size 3 约 1.25m、
-     * size 4 约 1.65m；大白鲨单独保持 2.15m。 */
-    const fishSize = FISH_TYPES.find(t => t.id === id)?.size || 2
-    const targetLength = id === 'shark' ? 2.15 : ({ 1: 0.62, 2: 0.9, 3: 1.25, 4: 1.65 }[fishSize] || 1.0)
+    /* 成品鱼统一恢复到原始程序化鱼的尺寸体系：
+     * 模型本身缩放到 MODEL_LENGTH（1.875），之后每条鱼由外层 group 的 this.scale
+     * （来自 FISH_TYPES[id].scale 的原始体型区间）缩放，最终长度 = 1.875 × this.scale，
+     * 与原始程序化鱼逐条一致；小丑鱼等小鱼约 0.6~0.9m、中型约 1.0~1.5m、
+     * 大型约 1.7~2.4m、巨物约 2.5~3.4m。 */
+    const targetLength = Fish.MODEL_LENGTH
     const k = targetLength / length
     const center = bounds.getCenter(new THREE.Vector3())
     model.scale.multiplyScalar(k)

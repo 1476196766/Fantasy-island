@@ -55,6 +55,9 @@ const FISH_HUBS = [
   { x: -20, z: 70, r: 26 },
 ]
 
+/** 基础鱼群数量倍率：在原有编成上整体放大 5 倍（鱼潮/晨间潮另算） */
+const FISH_QUANTITY_MULT = 5
+
 /** 单条自由游的鱼（按种类） */
 const FISH_SPAWN_PLAN = {
   clown: 43, tang: 43, yellow: 43, butterfly: 35, purple: 35, cyan: 35, pink: 33,
@@ -353,7 +356,7 @@ export class FishingGame {
     this.fishDay = 0                // 已经刷新过几轮鱼群
     // ----- 单条鱼（集中在船附近 100m，开局就能看到成群的热带鱼） -----
     for (const t of FISH_TYPES) {
-      const n = FISH_SPAWN_PLAN[t.id] ?? 2
+      const n = Math.round((FISH_SPAWN_PLAN[t.id] ?? 2) * FISH_QUANTITY_MULT)
       for (let i = 0; i < n; i++) {
         const f = new Fish(t)
         this.spawnAtHub(f, i)
@@ -362,9 +365,9 @@ export class FishingGame {
       }
     }
 
-    // ----- 鱼群（围绕船附近的多个中心分布，群更大更密） -----
+    // ----- 鱼群（围绕船附近的多个中心分布，群更大更密，整体数量 ×5） -----
     for (const [id, count, cx, cz] of FISH_SCHOOL_PLAN) {
-      this.addSchool(id, count, cx, cz, false)
+      this.addSchool(id, Math.round(count * FISH_QUANTITY_MULT), cx, cz, false)
     }
     // 基础编成容量：生态补充逻辑以它为上限（鱼潮另算，不会越补越多）
     this.fishCap = this.fish.length
@@ -3694,12 +3697,20 @@ export class FishingGame {
               throw new Error('生物贴图或形变数据缺失')
             }
             const clown = name === 'clownfish'
-            model.scale.setScalar(clown ? 1.75 / 0.11 : 2.3 / 1.2)
-            model.position.y = -model.scale.y * (clown ? 0.032 : 0.28)
             if (clown) {
+              // 保留模型原始节点缩放并按单位长度（1.875）等比放大：
+              // 之前用 setScalar 直接覆盖 0.0548 的原始缩放，等效放大近 300 倍，
+              // 导致小丑鱼变成海里的“巨型红鱼”。现在最终长度 = 1.875 × 鱼群 this.scale。
+              const box = new THREE.Box3().setFromObject(model)
+              const len = box.max.z - box.min.z
+              if (!(len > 0)) throw new Error('小丑鱼尺寸异常')
+              model.scale.multiplyScalar(Fish.MODEL_LENGTH / len)
+              model.position.y = -model.scale.y * 0.032
               Fish.clownModel = model
               for (const fish of this.fish) fish.useClownModel()
             } else {
+              model.scale.setScalar(2.3 / 1.2)
+              model.position.y = -model.scale.y * 0.28
               for (const turtle of this.turtles) turtle.useTurtleModel(model)
             }
           }
