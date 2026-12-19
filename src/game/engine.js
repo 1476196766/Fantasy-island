@@ -3644,66 +3644,86 @@ export class FishingGame {
     }
   }
 
+  /** 启动资源进度：总任务 = 各模型任务 + 角色模型（由 boat 单独载入） */
+  assetProgress() {
+    const total = (this.assetTotal || 0) + 1
+    const pending = this.assetJobs?.size || 0
+    const heroDone = this.boat?.isHeroSettled?.() === true ? 1 : 0
+    return { done: Math.max(0, total - pending - 1) + heroDone, total }
+  }
+
+  /** 进入游戏前是否所有启动模型都已载入并替换完成（角色、鲨鱼、木船、鱼群、海岛环境与道具） */
+  allModelsReady() {
+    return this.modelsReady() && (this.assetJobs?.size || 0) === 0 && this.boat?.isHeroSettled?.() === true
+  }
+
   async loadAssets() {
     const loader = new GLTFLoader()
     // 每个模型独立加载，贴图缺失时保留对应的原外形。
     /* 资源路径统一用 BASE_URL 拼接：托管平台可能把作品放在子路径下，
      * 写死 '/models/' 会导致 404。vite 的 base 已设为 './'。 */
     const modelBase = `${import.meta.env.BASE_URL}models/`
-    /* 第一阶段：只载入开始按钮门禁需要的核心模型（角色 GLB/贴图由 boat 并行加载，
-     * 这里先只载入礁鲨）。其余二十多个环境、鱼类、家具模型等核心模型完成后再加载，
-     * 避免它们同时抢占本就有限的带宽，把首屏「模型载入中…」拖到几分钟。 */
-    await this.loadSharkAssets(loader, modelBase)
-    if (this.boat?.isHeroSettled) {
-      for (let i = 0; i < 450 && !this.boat.isHeroSettled(); i++) {
-        await new Promise(r => setTimeout(r, 200))
-      }
+    /* 所有启动模型统一登记到 assetJobs：
+     * 开始按钮会等全部模型载入并替换完成后再允许进入游戏，
+     * 这样点进游戏时角色、鱼群、木船、海岛与海岸道具都是成品模型，不会先露出程序化占位。 */
+    this.assetJobs = new Set()
+    this.assetTotal = 0
+    const track = (name, promise) => {
+      this.assetJobs.add(name)
+      this.assetTotal++
+      return Promise.resolve(promise).catch(() => {}).finally(() => this.assetJobs.delete(name))
     }
-    // 第二阶段：后台补齐其余模型（不阻塞开始按钮）
-    const upgrades = ['rowboat', 'clownfish', 'sea-turtle'].map(async name => {
-      try {
-        const { scene } = await loader.loadAsync(`${modelBase}${name}.glb`)
-        if (name === 'rowboat') {
-          this._shipModel = scene
-          this.boat.setShipModel(scene)
-          // 如果好友先一步进房、木船模型还没加载完，补挂到好友的船上
-          if (this.remoteBoat) {
-            try { this.remoteBoat.setShipModel(scene.clone(true)) } catch (e) { console.warn('好友木船模型附加失败', e) }
-          }
-        } else {
-          const model = scene.getObjectByProperty('isMesh', true)
-          if (!model?.material.map || !model.material.roughnessMap || !model.morphTargetInfluences?.length) {
-            throw new Error('生物贴图或形变数据缺失')
-          }
-          const clown = name === 'clownfish'
-          model.scale.setScalar(clown ? 1.75 / 0.11 : 2.3 / 1.2)
-          model.position.y = -model.scale.y * (clown ? 0.032 : 0.28)
-          if (clown) {
-            Fish.clownModel = model
-            for (const fish of this.fish) fish.useClownModel()
+    const jobs = []
+    // 礁鲨：核心模型，优先请求（含三次重试）
+    jobs.push(track('shark', this.loadSharkAssets(loader, modelBase)))
+    // 木船、小丑鱼、海龟
+    for (const name of ['rowboat', 'clownfish', 'sea-turtle']) {
+      jobs.push(track(`upgrade:${name}`, (async () => {
+        try {
+          const { scene } = await loader.loadAsync(`${modelBase}${name}.glb`)
+          if (name === 'rowboat') {
+            this._shipModel = scene
+            this.boat.setShipModel(scene)
+            // 如果好友先一步进房、木船模型还没加载完，补挂到好友的船上
+            if (this.remoteBoat) {
+              try { this.remoteBoat.setShipModel(scene.clone(true)) } catch (e) { console.warn('好友木船模型附加失败', e) }
+            }
           } else {
-            for (const turtle of this.turtles) turtle.useTurtleModel(model)
+            const model = scene.getObjectByProperty('isMesh', true)
+            if (!model?.material.map || !model.material.roughnessMap || !model.morphTargetInfluences?.length) {
+              throw new Error('生物贴图或形变数据缺失')
+            }
+            const clown = name === 'clownfish'
+            model.scale.setScalar(clown ? 1.75 / 0.11 : 2.3 / 1.2)
+            model.position.y = -model.scale.y * (clown ? 0.032 : 0.28)
+            if (clown) {
+              Fish.clownModel = model
+              for (const fish of this.fish) fish.useClownModel()
+            } else {
+              for (const turtle of this.turtles) turtle.useTurtleModel(model)
+            }
           }
+          this.redrawPaused = true
+        } catch (error) {
+          console.warn(`保留原模型 ${name}`, error)
         }
-        this.redrawPaused = true
-      } catch (error) {
-        console.warn(`保留原模型 ${name}`, error)
-      }
-    })
-    const environment = this.ocean.loadEnvironment(loader, modelBase).catch(e => {
+      })()))
+    }
+    // 海岛环境：礁石、海草、海岸道具（遮阳伞、躺椅、货箱、棕榈树、螃蟹等）
+    jobs.push(track('environment', this.ocean.loadEnvironment(loader, modelBase).catch(e => {
       console.warn('环境模型加载失败，保留程序化环境:', e)
-    })
-    // 可捕获的大白鲨与巡游的礁鲨是两种独立对象。
+    })))
+    // 可捕获的大白鲨与各鱼类模型（与巡游的礁鲨是两种独立对象）
     for (const { id } of FISH_TYPES) {
       if (id === 'clown') continue
       const file = id === 'shark' ? 'great-white-shark' : id
-      upgrades.push(loader.loadAsync(`${modelBase}coast/${file}.glb`).then(gltf => {
+      jobs.push(track(`fish:${id}`, loader.loadAsync(`${modelBase}coast/${file}.glb`).then(gltf => {
         Fish.registerCoastModel(id, gltf, this.fish)
         this.redrawPaused = true
-      }).catch(error => console.warn(`保留原鱼类模型 ${id}`, error)))
+      }).catch(error => console.warn(`保留原鱼类模型 ${id}`, error))))
     }
-    await Promise.all([environment, ...upgrades])
-    // 异步模型（礁石、鲨鱼）进来后再补一遍着色器
+    await Promise.all(jobs)
+    // 异步模型（礁石、鲨鱼、海岸道具）进来后再补一遍着色器
     installObjectShaders(this.scene)
     const total = { materials: 0, kinds: {} }
     const seen = new Set()
