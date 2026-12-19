@@ -29,6 +29,7 @@ let modelWaitStart = 0
 const shopOpen = ref(false)
 const roomKind = ref('')
 const interaction = ref('')
+const useHint = ref('')      // 室内家具互动提示（按 E 坐下 / 躺下 / 起身）
 const shelf = computed(() => ['gear', 'furniture'].includes(interaction.value) ? interaction.value : '')
 const hints = { 'enter-shop':'进入蓝潮精品店', 'enter-home':'进入住宅', gear:'挑选渔具', furniture:'挑选家具', exit:'出门' }
 const purchasePending = ref(0)
@@ -434,6 +435,7 @@ function restart() {
   toolGained.value = pendingFragment.value = null
   toolGainActive.value = nightPenalty.value = shaking.value = false
   interaction.value = roomKind.value = partnerShelf = ''
+  useHint.value = ''
   purchasePending.value = 0
   state.furniture = []
   damageFlash.value = 0
@@ -862,6 +864,7 @@ function beginNetMatch(mode) {
   partnerPose.at = 0
   // 重置本局并直接进入游戏（与单机“重新开始”同一套复位）；两人左右错开出生，避免小船重叠
   restart()
+  game?.setNetRole?.(mp.role)
   applyNetSpawn()
   if (mp.partner) game?.setRemotePlayer({ id: mp.partner.id, name: mp.partner.name })
   game?.setRemoteRealm(true)
@@ -899,6 +902,7 @@ function resetMpLobby() {
   partnerEcon.gold = 0
   partnerEcon.toolLevel = 0
   partnerEcon.alive = false
+  useHint.value = ''
 }
 
 /** 大厅里点“离开房间 / 关闭” */
@@ -916,6 +920,7 @@ function leaveNetSession() {
   resetMpLobby()
   raceResult.value = null
   racePending.value = null
+  game?.setNetRole?.('')
   game?.removeRemotePlayer()
   game?.kingdom?.setRemotePresence?.(false)
   if (mp.open && !wasStarted) mp.open = false
@@ -944,6 +949,7 @@ function onNetPeerLeft(info = {}) {
     partnerPose.initialized = false
     partnerPose.at = 0
     if (mp.role !== 'host') { mp.role = ''; mp.code = '' }   // 好友端连接已销毁，避免残留旧大厅状态
+    game?.setNetRole?.('')
     game?.removeRemotePlayer()
     game?.kingdom?.setRemotePresence?.(false)
     showToast(`📴 ${name} 已离开，当前进度保留，已转为单人继续`, 'info')
@@ -1007,10 +1013,25 @@ function sendPose() {
   } else if (game.enteringMystic) {
     msg.rm = 2
   }
-  if (game.interior?.kind === 'shop') {
-    msg.shopX = game.boat.player.position.x
-    msg.shopZ = game.boat.player.position.z
+  // 室内（住宅 / 商店）：同步所在房间、坐标朝向、是否坐在椅子 / 躺在床上
+  const ip = game.localInteriorPose?.()
+  if (ip) {
+    msg.ik = ip.kind
+    msg.ix = Math.round(ip.x * 100) / 100
+    msg.iz = Math.round(ip.z * 100) / 100
+    msg.iy = Math.round(ip.yaw * 1000) / 1000
+    if (ip.act) { msg.ia = ip.act; msg.ai = ip.aid; msg.as = ip.slot }
+    if (ip.kind === 'shop') {
+      msg.shopX = ip.x
+      msg.shopZ = ip.z
+    }
+  } else {
+    msg.ik = ''
   }
+  // 是否已经安全在家（联邦/客厅都算），供对方判定「两个人都回家才安全」
+  msg.home = game.isPlayerAtHome?.() ? 1 : 0
+  // 房主附带昼夜 / 海啸时钟快照，好友端跟随同一条时间线
+  if (mp.role === 'host' && game.clockSnapshot) msg.ck = game.clockSnapshot()
   mpClient.send(msg)
 }
 function sendPoseNow() {
@@ -1041,13 +1062,14 @@ function onNetMessage(msg) {
     case 'upgraded': onNetUpgraded(msg); break
     case 'mystic': onNetMystic(msg); break
     case 'win': onNetWin(msg); break
+    case 'night': onNetNight(msg); break
     case 'rematch': resetNetRematch(); break
     default: break
   }
 }
 
 function onNetPose(msg) {
-  partnerShelf = shelfAt(msg.shopX, msg.shopZ)
+  partnerShelf = msg.ik === 'shop' ? shelfAt(+msg.ix, +msg.iz) : ''
   partnerPose.x = +msg.x || 0
   partnerPose.z = +msg.z || 0
   partnerPose.yaw = +msg.yaw || 0
@@ -1058,6 +1080,17 @@ function onNetPose(msg) {
   if (!game) return
   game.setRemotePose({ x: partnerPose.x, z: partnerPose.z, yaw: partnerPose.yaw, sp: partnerPose.sp })
   game.setRemoteRealm(partnerPose.realm === 0)
+  game.setRemoteAtHome?.(msg.home === 1)
+  game.setRemoteInterior?.(msg.ik ? {
+    kind: msg.ik,
+    x: +msg.ix || 0,
+    z: +msg.iz || 0,
+    yaw: +msg.iy || 0,
+    act: msg.ia || '',
+    aid: msg.ai || '',
+    slot: msg.as | 0,
+  } : null)
+  if (msg.ck) game.applyNetClock?.(msg.ck)
   const k = game.kingdom
   if (k) {
     if (partnerPose.realm === 1 && msg.kx !== undefined) {
@@ -1210,6 +1243,7 @@ function resetNetRematch() {
   partnerEcon.toolLevel = 0
   partnerEcon.alive = false
   restart()
+  game?.setNetRole?.(mp.role)
   applyNetSpawn()
   if (mp.role === 'host') sendEcon()
   showToast('🔄 新的一局开始！', 'info')
@@ -1224,7 +1258,59 @@ function rematchFromPause() {
   requestRematch()
 }
 
-/** 引擎钩子：互助好友的一切金币变动都交给房主记账（返回 true 表示已接管） */
+/**
+ * 引擎钩子：联机入夜结算（返回 true 表示由这里接管，不再走单机默认扣款）。
+ * 规则：两个人都必须回家才安全。
+ * - 互助模式：房主统一记账——只要有一方没回家，共享金币扣一半并广播结果；好友端等房主消息。
+ * - 竞争模式：各算各的，没回家的人自己扣一半金币。
+ */
+function onNetNightSettle({ localSafe, partnerSafe }) {
+  if (!mp.started) return false
+  if (mp.mode === 'coop') {
+    if (mp.role !== 'host') return true
+    const teamSafe = localSafe && partnerSafe
+    if (teamSafe) {
+      showToast('🏠 你们都在家，安然度过夜晚', 'info')
+      sendNet({ t: 'night', safe: true, lost: 0 })
+    } else {
+      const lost = Math.round(Math.max(0, state.gold) * 0.5)
+      if (lost > 0) game.addGold(-lost, 'night', { lost })
+      onNightPenalty()
+      shakeScreen()
+      const who = !localSafe && !partnerSafe
+        ? '你们都没有及时回家'
+        : !localSafe ? '你没有及时回家' : `${mp.partner?.name || '好友'}没有及时回家`
+      showToast(`🌙 ${who}，共享金币损失 ${lost}`, 'danger')
+      sendNet({ t: 'night', safe: false, lost })
+    }
+    return true
+  }
+  // 竞争模式：各自结算自己是否回家
+  if (!localSafe) {
+    const lost = Math.round(Math.max(0, state.gold) * 0.5)
+    if (lost > 0) game.addGold(-lost, 'night', { lost })
+    onNightPenalty()
+    shakeScreen()
+    showToast(`🌙 你没有及时回家，金币损失 ${lost}`, 'danger')
+  } else {
+    showToast('🏠 你已安全在家，安然度过夜晚', 'info')
+  }
+  return true
+}
+
+/** 互助好友端：收到房主的入夜结算结果 */
+function onNetNight(msg) {
+  if (!(mp.started && mp.mode === 'coop' && mp.role === 'guest')) return
+  if (msg.safe) {
+    showToast('🏠 你们都在家，安然度过夜晚', 'info')
+    return
+  }
+  onNightPenalty()
+  shakeScreen()
+  showToast(`🌙 有队友没有及时回家，共享金币损失 ${Number(msg.lost) || 0}`, 'danger')
+}
+
+/** -engine 钩子：互助好友端把金币变动交给房主记账 */
 function onNetGoldDelta(d, reason, meta) {
   if (mp.started && mp.mode === 'coop' && mp.role === 'guest') {
     if (d !== 0) sendNet({ t: 'gold', d, reason, meta: { count: meta?.count || 0, name: meta?.name || '' } })
@@ -1310,6 +1396,7 @@ onMounted(() => {
       shopIsOpen: () => shopOpen.value,
       closeShop,
       onInteraction: action => { interaction.value = action },
+      onUsePrompt: text => { useHint.value = text || '' },
       onRoom: kind => { roomKind.value = kind; toolsOpen.value = false },
       onDamage,
       onDayTime,
@@ -1320,6 +1407,7 @@ onMounted(() => {
       onNightWarning,
       onNightPenalty,
       onNightfall: ({ safe }) => { if (!safe) onNightPenalty() },
+      netNightPenalty: onNetNightSettle,
       // 时光胶囊 / 神秘海域
       onFragment,
       onCapsuleComplete,
@@ -1717,6 +1805,11 @@ onBeforeUnmount(() => {
         按 <b>Tab</b> {{ hints[interaction] }}
       </div>
     </transition>
+    <transition name="fade">
+      <div v-if="useHint && phase === 'playing' && !shopOpen && !puzzleOpen && !toolGainActive && !mermaidRealm && !drowning && !gameOver && !capsuleCinema" class="use-near-tip">
+        按 <b>E</b> {{ useHint }}
+      </div>
+    </transition>
 
     </div>
     <!-- ==================== 暂停 ==================== -->
@@ -1737,7 +1830,7 @@ onBeforeUnmount(() => {
             <label class="sound-setting">音量 <input type="range" min="0" max="100" v-model.number="volume"> {{ volume }}%</label>
             <label class="shake-setting"><input type="checkbox" v-model="shakeEnabled"> 画面震动</label>
             <p v-if="mermaidRealm">WASD 游动 · Shift 加速 · 按住鼠标中键转视角 · 滚轮缩放 · Tab 潜水<br>Q 上浮 · E 下潜 · 按住空格拾取，单按开门</p>
-            <p v-else>WASD 移动 · Shift 加速 · 按住鼠标中键转视角<br>空格捕鱼 · 1–6 换渔具 · Z 投饵<br>岛上 Tab 切视角，靠近蓝顶商店或红顶住宅正门时按 Tab 进屋<br>室内靠近货架按 Tab 购物，回到箭头地垫按 Tab 出门</p>
+            <p v-else>WASD 移动 · Shift 加速 · 按住鼠标中键转视角<br>空格捕鱼 · 1–6 换渔具 · Z 投饵<br>岛上 Tab 切视角，靠近蓝顶商店或红顶住宅正门时按 Tab 进屋<br>室内靠近货架按 Tab 购物，回到箭头地垫按 Tab 出门<br>家里靠近沙发 / 餐椅 / 床按 E 坐下或躺下休息，再按 E 起身</p>
             <details class="model-credits">
               <summary>模型来源与鱼类原型</summary>
               <p>海滩道具、椰树、螃蟹、木船、小丑鱼、海龟与大白鲨来自 Grab3D（CC0）。海滨商店、别墅与彩色珊瑚使用本项目自制模型。</p>
@@ -2886,6 +2979,26 @@ onBeforeUnmount(() => {
 .shop-near-tip b {
   color: #ffd43b;
   font-size: 19px;
+}
+.use-near-tip {
+  position: absolute;
+  bottom: 11%;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 9px 24px;
+  background: rgba(30, 66, 44, 0.92);
+  border: 2px solid rgba(255, 226, 130, 0.9);
+  border-radius: 30px;
+  color: #fff8dc;
+  font-size: 15px;
+  letter-spacing: 2px;
+  z-index: 18;
+  box-shadow: 0 8px 28px rgba(0, 40, 30, 0.55);
+  pointer-events: none;
+}
+.use-near-tip b {
+  color: #ffd43b;
+  font-size: 18px;
 }
 
 /* ---------- 过渡 ---------- */

@@ -478,6 +478,7 @@ export function createBoat() {
   let heroReady = false
   let heroSettled = false   // 角色模型已成功或已进入最终回退（用于让次要模型延后加载）
   let heroMoving = false
+  let poseName = 'idle'     // 'idle' 站立/跑动 | 'sit' 坐 | 'lie' 平躺
 
   loadHero()
     .then((h) => {
@@ -492,7 +493,10 @@ export function createBoat() {
       bodyGroup.visible = false
       hero = h
       heroReady = true
+      h.setBaseY?.(h.baseY)
       h.setIdle()
+      // 载入前已经坐了/躺下的话，模型到位后补上对应姿势
+      if (poseName !== 'idle') h.setPose?.(poseName)
       window.__heroInfo = {
         size: h.size.toArray().map((v) => +v.toFixed(3)),
         box: [h.box.min.toArray().map((v) => +v.toFixed(3)), h.box.max.toArray().map((v) => +v.toFixed(3))],
@@ -506,15 +510,43 @@ export function createBoat() {
     })
     .catch((e) => { heroSettled = true; console.warn('[hero] 载入失败，继续使用程序化角色', e) })
 
-  /** 岛上移动时播放跑步动画；回到船上 / 站住时回到站立姿势（不播放动画） */
+  /** 岛上/室内移动时播放跑步动画；回到船上 / 站住时回到站立姿势（不播放动画） */
   function setRun(on, rate = 1) {
     if (!heroReady || !hero) return
+    if (poseName !== 'idle') {
+      if (!on) return          // 坐/躺时保持姿势
+      setPose('idle')
+    }
     if (on === heroMoving) {
       if (on && hero.action) hero.action.timeScale = rate
       return
     }
     heroMoving = !!on
     hero.setRun(!!on, rate, hero.baseY || 0)
+  }
+
+  /** 切换家具互动姿势：'idle' 站立 | 'sit' 坐 | 'lie' 平躺 */
+  function setPose(name = 'idle') {
+    const next = name === 'sit' || name === 'lie' ? name : 'idle'
+    if (poseName === next) return
+    poseName = next
+    if (!heroReady || !hero) return
+    heroMoving = false
+    if (next === 'idle') hero.setIdle?.()
+    else hero.setPose?.(next)
+  }
+
+  /** 把角色从室内/别处放回船上默认位置（联机好友头像离开室内时调用） */
+  function resetPlayer() {
+    if (player.parent && player.parent !== group) player.parent.remove(player)
+    if (player.parent !== group) group.add(player)
+    player.position.set(0, 0.80, -0.05)
+    player.rotation.set(0, 0, 0)
+    player.quaternion.set(0, 0, 0, 1)
+    player.scale.setScalar(1.28)
+    player.visible = true
+    setPose('idle')
+    if (heroReady && hero) hero.setIdle?.()
   }
 
 
@@ -575,7 +607,7 @@ export function createBoat() {
       armPivots[0].rotation.x = lerp(armPivots[0].rotation.x, -0.2, 0.14)
       if (k >= 1) { catchPhase = 0; bodyLean = 0 }
     }
-    player.rotation.x = bodyLean
+    if (poseName === 'idle') player.rotation.x = bodyLean
 
     armSwing = lerp(armSwing, 0, 0.07)
 
@@ -654,7 +686,7 @@ export function createBoat() {
   return {
     group, player,
     setShipModel, update, setArmSwing, startCatchAction, setCinematic,
-    setRun, isHeroReady: () => heroReady, isHeroSettled: () => heroSettled,
+    setRun, setPose, resetPlayer, isHeroReady: () => heroReady, isHeroSettled: () => heroSettled,
     // 人鱼王国要克隆主角本体（同一张脸 / 同一身衣服），这里把载入结果交出去
     getHero: () => hero,
   }

@@ -172,6 +172,50 @@ export class IslandInterior {
   }
   drag(dx,dy){this.yaw-=dx*.007;this.pitch=clamp(this.pitch+dy*.004,.43,1.14)}
   zoom(d){this.scale=clamp(this.scale*Math.exp(-d*.0011),.84,2.75);this.resize(this.aspect)}
+  useSpots() {
+    if(this.kind!=='home')return []
+    const spots=[], byId=id=>FURNITURE.find(f=>f.id===id)
+    const local=(f,lx,lz)=>{
+      const c=Math.cos(f.yaw||0),s=Math.sin(f.yaw||0)
+      return {x:f.x+lx*c+lz*s,z:f.z-lx*s+lz*c}
+    }
+    if(this.items.has('sofa')) {
+      const f=byId('sofa')
+      for(const [i,lx] of [[0,-1],[1,0],[2,1]]) {
+        const w=local(f,lx,.16)
+        spots.push({act:'sit',aid:'sofa',slot:i,x:w.x,y:.70,z:w.z,yaw:f.yaw||0,label:'坐到沙发上'})
+      }
+    }
+    if(this.items.has('stool')) {
+      const f=byId('stool')
+      for(const s of [-1,1]) {
+        const w=local(f,s*1.81,0)
+        spots.push({act:'sit',aid:'stool',slot:s<0?0:1,x:w.x,y:.57,z:w.z,yaw:(f.yaw||0)+(s<0?Math.PI/2:-Math.PI/2),label:'坐到餐椅上'})
+      }
+    }
+    if(this.items.has('bed')) {
+      const f=byId('bed')
+      for(const [i,lx] of [[0,-.62],[1,.62]]) {
+        const w=local(f,lx,-.02)
+        spots.push({act:'lie',aid:'bed',slot:i,x:w.x,y:1.34,z:w.z,yaw:f.yaw||0,label:'躺在床上睡觉'})
+      }
+    }
+    return spots
+  }
+  spotFor(act,aid,slot) {
+    return this.useSpots().find(s=>s.act===act&&s.aid===aid&&s.slot===(slot|0))||null
+  }
+  /** 站在家具附近时可用的最近空位；remote 是好友正在占用的位子（双人床两侧可同时躺） */
+  useSpotAt(p,remote=null) {
+    if(this.kind!=='home'||!p)return null
+    let best=null,bd=Infinity
+    for(const s of this.useSpots()) {
+      if(remote&&remote.act===s.act&&remote.aid===s.aid&&(remote.slot|0)===s.slot)continue
+      const d=Math.hypot(p.x-s.x,p.z-s.z), reach=s.act==='lie'?2.45:1.5
+      if(d<=reach&&d<bd){bd=d;best=s}
+    }
+    return best
+  }
   interactionAt(p) {
     const a=shelfAt(p.x,p.z)
     return this.kind==='shop'||a==='exit'?a:''

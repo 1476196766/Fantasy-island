@@ -40,6 +40,63 @@ const IDLE = {
   foreFwd: 0.12,  // 前臂略向前
 }
 
+/** 平躺姿势：手臂更贴近身体 */
+const LIE = {
+  armOut: 0.5,
+  armFwd: 0.0,
+  foreOut: 0.3,
+  foreFwd: 0.05,
+}
+
+/**
+ * 坐姿：大腿向前放平、小腿向下微收，双手自然放回身前。
+ * 方向为模型自身坐标系（面向 +z，+y 向上，+x 为模型左侧）。
+ */
+const SIT_SPECS = [
+  ['mixamorigLeftUpLeg', [0.22, -0.12, 1]],
+  ['mixamorigLeftLeg', [0.02, -1, 0.16]],
+  ['mixamorigLeftFoot', [0.02, -0.42, 1]],
+  ['mixamorigRightUpLeg', [-0.22, -0.12, 1]],
+  ['mixamorigRightLeg', [-0.02, -1, 0.16]],
+  ['mixamorigRightFoot', [-0.02, -0.42, 1]],
+  ['mixamorigLeftArm', [0.4, -0.88, 0.3]],
+  ['mixamorigLeftForeArm', [-0.06, -0.38, 1]],
+  ['mixamorigRightArm', [-0.4, -0.88, 0.3]],
+  ['mixamorigRightForeArm', [0.06, -0.38, 1]],
+]
+
+/**
+ * 按方向表摆姿势（与 buildIdlePose 同一套 aimBone 思路）：
+ * 每根骨骼先把本地四元数恢复成绑定姿态，再让骨骼 +Y 指向目标方向。
+ * 按父→子顺序处理，父骨骼转完后子骨骼再瞄准世界方向。
+ */
+function buildLimbPose(root, specs, resetAll) {
+  root.updateMatrixWorld(true)
+  const find = (n) => {
+    let b = null
+    root.traverse((o) => { if (o.isBone && o.name === n) b = o })
+    return b
+  }
+  const items = []
+  for (const [name, dir] of specs) {
+    const b = find(name)
+    if (b) items.push({ bone: b, bind: b.quaternion.clone(), dir: new THREE.Vector3(...dir).normalize() })
+  }
+  const apply = () => {
+    resetAll()
+    root.updateMatrixWorld(true)
+    const qw = root.getWorldQuaternion(new THREE.Quaternion())
+    for (const it of items) {
+      it.bone.quaternion.copy(it.bind)
+      root.updateMatrixWorld(true)
+      aimBone(it.bone, it.dir.clone().applyQuaternion(qw))
+      root.updateMatrixWorld(true)
+    }
+    root.updateMatrixWorld(true)
+  }
+  return { apply }
+}
+
 /** 所有人物材质共享的 look uniform，方便运行时调参 */
 const lookUniforms = []
 const rimUniforms = []
@@ -310,16 +367,58 @@ export function loadHero(url = HERO_URL) {
         const hasMap = upgradeHeroMaterials(obj, legacy)
         if (legacy && !hasMap) applyFallbackMap(obj)
 
+        // 记录绑定姿态：程序化站/坐/躺姿势前先把整套骨骼恢复原样，
+        // 避免跑步循环停在中途时把腿或脊柱留在奇怪的弯折上。
+        const bindBones = []
+        obj.traverse((o) => {
+          if (o.isBone) bindBones.push({ bone: o, q: o.quaternion.clone(), p: o.position.clone() })
+        })
+        const resetToBind = () => {
+          for (const b of bindBones) {
+            b.bone.quaternion.copy(b.q)
+            b.bone.position.copy(b.p)
+          }
+          obj.updateMatrixWorld(true)
+        }
+
         // 站立姿势：从 bind pose 把手臂放下并往外撑开（Mixamo 的 bind 是 A 字手）
         const idlePose = buildIdlePose(obj)
+        // 坐姿 / 躺下姿势（在绑定姿态上重新摆四肢）
+        const sitPose = buildLimbPose(obj, SIT_SPECS, resetToBind)
 
         // 跑步动画里髋骨比绑定姿势高了一截（Mixamo 的位移是按骨架空间烘的），
         // 直接播放人会悬空 1m 左右。量出这个落差，播放时整体压回去。
         const runLift = measureRunLift(obj, mixer, action, clip)
 
+        let curBaseY = obj.position.y
+
         function setIdle() {
           if (action) action.stop()
+          resetToBind()
           idlePose.apply(IDLE)
+          obj.position.y = curBaseY
+        }
+
+        /** 由 boat.js 在挂好模型后同步脚底对齐高度 */
+        function setBaseY(y) {
+          curBaseY = y
+          if (!action || !action.isRunning()) obj.position.y = y
+        }
+
+        /** 家具互动姿势：'idle' 站立 | 'sit' 坐 | 'lie' 平躺（整体旋转由外层角色容器负责） */
+        function setPose(name = 'idle') {
+          if (name === 'sit') {
+            if (action) action.stop()
+            sitPose.apply()
+            obj.position.y = curBaseY
+          } else if (name === 'lie') {
+            if (action) action.stop()
+            resetToBind()
+            idlePose.apply(LIE)
+            obj.position.y = curBaseY
+          } else {
+            setIdle()
+          }
         }
 
         /** 运行时改站立姿势（调试用：找手臂不穿裙子的角度） */
@@ -331,6 +430,7 @@ export function loadHero(url = HERO_URL) {
 
         function setRun(on, rate = 1, baseY = 0) {
           if (!action) return
+          curBaseY = baseY
           if (on) {
             action.paused = false
             action.timeScale = rate
@@ -351,7 +451,7 @@ export function loadHero(url = HERO_URL) {
           window.__heroLook = LOOK
         }
 
-        resolve({ root: obj, mixer, action, clip, size, box, setIdle, setIdleCfg, setRun, idlePose, runLift, loadMs: Math.round(performance.now() - t0) })
+        resolve({ root: obj, mixer, action, clip, size, box, setIdle, setIdleCfg, setRun, setPose, setBaseY, idlePose, runLift, loadMs: Math.round(performance.now() - t0) })
     }
 
     // GLB 沿用 FBX 的原始 UV 与外置贴图，几何和纹理并行下载。

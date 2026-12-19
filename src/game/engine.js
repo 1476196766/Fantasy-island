@@ -165,6 +165,40 @@ function ringPoints(radius, seg) {
   return pts
 }
 
+/** 好友名字牌贴图：海面大号 / 室内小号共用同一套画法 */
+function drawNameplate(canvas, name) {
+  const ctx = canvas.getContext('2d')
+  const W = canvas.width
+  const H = canvas.height
+  ctx.clearRect(0, 0, W, H)
+  const text = `🤝 ${name || '好友'}`
+  ctx.font = 'bold 58px "Microsoft YaHei", "PingFang SC", sans-serif'
+  const tw = Math.min(W - 60, ctx.measureText(text).width)
+  const bw = Math.min(W - 16, tw + 72)
+  const x = (W - bw) / 2
+  const r = 34
+  ctx.beginPath()
+  ctx.moveTo(x + r, 20)
+  ctx.lineTo(x + bw - r, 20)
+  ctx.quadraticCurveTo(x + bw, 20, x + bw, 20 + r)
+  ctx.lineTo(x + bw, H - 20 - r)
+  ctx.quadraticCurveTo(x + bw, H - 20, x + bw - r, H - 20)
+  ctx.lineTo(x + r, H - 20)
+  ctx.quadraticCurveTo(x, H - 20, x, H - 20 - r)
+  ctx.lineTo(x, 20 + r)
+  ctx.quadraticCurveTo(x, 20, x + r, 20)
+  ctx.closePath()
+  ctx.fillStyle = 'rgba(6, 32, 60, 0.82)'
+  ctx.fill()
+  ctx.lineWidth = 5
+  ctx.strokeStyle = 'rgba(143, 227, 255, 0.92)'
+  ctx.stroke()
+  ctx.fillStyle = '#eafaff'
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillText(text, W / 2, H / 2 + 3, W - 48)
+}
+
 export class FishingGame {
   /**
    * @param {HTMLCanvasElement} canvas
@@ -305,6 +339,11 @@ export class FishingGame {
     this.landed = false
     this.firstPerson = false   // 岛上第一人称视角（Tab 切换）
     this.interior = null
+    // 室内家具互动：{ act:'sit'|'lie', aid, slot } 以及起身后回到的位置
+    this.use = null
+    this.useReturn = null
+    this.useYaw = 0
+    this.useHintShown = ''
     this.interaction = ''
     this.playerOnBoardPos = new THREE.Vector3(0, 0.80, -0.1)
     this.followTarget = new THREE.Vector3(0, 0, 0)
@@ -422,6 +461,18 @@ export class FishingGame {
     this.remotePose = null
     this.remoteLabel = null
     this._shipModel = null
+    // 联机：好友在室内的位置/家具姿势、好友是否已到家、昼夜时钟同步
+    this.remoteInterior = null
+    this.remoteInRoom = null
+    this.remoteRoomLabel = null
+    this.remotePoseKey = ''
+    this.remoteHome = true
+    this.remoteHomeAt = 0
+    this.netRole = ''
+    this.netMatch = false
+    this.netFollower = false
+    this.netClockSnap = null
+    this.netClockAt = 0
 
     // ----- 捕鱼范围指示圈 -----
     // 旧版是一整圈不透明的薄荷绿圆环，铺在水面上像一滩绿水；
@@ -696,6 +747,7 @@ export class FishingGame {
       if (k === 'escape') { e.preventDefault(); this.hooks.togglePause(); return }
       if (this.controlLocked) return
       if (this.interior) {
+        if (k === 'e') { e.preventDefault(); if (!e.repeat) this.toggleFurnitureUse(); return }
         if (['w','a','s','d','shift'].includes(k)) this.keys.add(k)
         return
       }
@@ -818,35 +870,50 @@ export class FishingGame {
 
   /**
    * 室内独立帧：切到室内场景渲染。
-   * 在「蓝潮海上精品店」购物期间冻结昼夜与海啸计时（天黑、海啸、强风预警都停留在进店那一刻），
-   * 走出商店回到岛上后从原时间点继续；自家住宅照常计时（本来就可躲海啸）。
+   * 单人时「蓝潮海上精品店」购物期间冻结昼夜与海啸计时，自家住宅照常计时；
+   * 联机对局中商店也不再冻结时间：双方共用房主的一条昼夜/海啸时间线，
+   * 即使一方正在逛店，天黑、海啸与宵禁也同时推进。
    */
   stepInteriorFrame(dt, t) {
     const room = this.interior
     if (!room) return false
     const shop = room.kind === 'shop'
-    if (this.running && !this.controlLocked) {
-      if (shop) {
-        this.syncPausedDayClock()
-      } else {
-        this.updateDayCycle(dt)
-        this.updateTsunami(dt)
-      }
-      if (this.interior === room) {
-        room.walk(this.boat, this.keys, dt)
-        this.updateShopProximity()
-      }
-    } else if (shop) {
+    const freeze = shop && !this.netMatch
+    if (this.running) {
+      if (freeze) this.syncPausedDayClock()
+      else if (this.netMatch || !this.controlLocked) this.tickClock(dt)
+    } else if (freeze) {
       this.syncPausedDayClock()
     }
+    if (this.running && !this.controlLocked && this.interior === room) {
+      // 坐在椅子/躺在床上时：按 E 起身；按方向键也会自动起身再走动
+      if (this.use) {
+        if (['w', 'a', 's', 'd'].some(k => this.keys.has(k))) this.standFromFurniture()
+      }
+      if (!this.use) room.walk(this.boat, this.keys, dt)
+      this.updateShopProximity()
+      this.updateUsePrompt(room)
+    }
     if (this.interior !== room) return false
+    this.updateRemoteInRoom(room, dt, t)
     // 打开购买面板（controlLocked）时停住脚步动画，避免人在面板后面原地跑
     if (this.controlLocked) this.boat.setRun?.(false)
     this.boat.update(t, dt)
+    if (this.remoteInRoom === room) this.remoteBoat?.update?.(t, dt)
     room.frame(this.boat.player.position, this.dayStageAt(this.dayCycle) === 'night')
     updateObjectShaders(t)
     this.composer.render()
     return true
+  }
+
+  /** 每帧推进昼夜与海啸：单人本地模拟，联机好友端改为跟随房主时钟 */
+  tickClock(dt) {
+    if (this.netFollower && this.netClockSnap && performance.now() - this.netClockAt < 3000 && !this.mermaidRealm && !this.enteringMystic) {
+      this.followNetClock(dt)
+      return
+    }
+    this.updateDayCycle(dt)
+    this.updateTsunami(dt)
   }
 
   /** 商店内暂停计时：仍把当前时间同步给 HUD，并标记 paused 供界面显示 */
@@ -900,9 +967,8 @@ export class FishingGame {
       } else if (this.running && !this.gameOver && !this.mermaidRealm && (this.enteringMystic || !this.controlLocked)) {
         // 单帧逻辑异常不能中断渲染（否则画面会直接黑掉且无从排查）
         try {
-          // 昼夜循环（天空 / 太阳 / 灯光 / 海色一起推进）
-          this.updateDayCycle(dt)
-          this.updateTsunami(dt)
+          // 昼夜循环（天空 / 太阳 / 灯光 / 海色一起推进）；联机好友端跟随房主时钟
+          this.tickClock(dt)
           this.ocean.update(t, this.dayCycle)
           this.updateFish(dt, t)
           if (!this.enteringMystic) {
@@ -1184,21 +1250,26 @@ export class FishingGame {
       }
     }
 
-    // 入夜结算：不在自家院子 → 金币 + 渔具全部归零
+    // 入夜结算：联机时两个人都必须回家才算安全；没回家的一方（互助为共享金币）受罚
     if (stage === 'night' && !this.nightPunished) {
       this.nightPunished = true
-      const safe = this.isPlayerAtHome()
-      if (!safe) {
+      const localSafe = this.isPlayerAtHome()
+      const partnerSafe = this.isPartnerAtHome()
+      const safe = localSafe && partnerSafe
+      if (this.hooks.netNightPenalty?.({ safe, localSafe, partnerSafe })) {
+        // 联机对局：由主界面统一结算（互助模式由房主记账并广播）
+      } else if (!localSafe) {
         // 渔具价格拉高之后，「全部归零」等于抹掉几个小时，改成掉一半金币、渔具保留
         const lost = Math.round(Math.max(0, this.state.gold) * 0.5)
         this.addGold(-lost, 'night', { lost })
         this.hooks.onNightPenalty?.({ lost })
         this.hooks.shake?.()
         this.hooks.onDayTime?.({ cycle: k, stage, secondsToNight: 0 })
+        this.hooks.onNightfall?.({ safe: false })
       } else {
         this.hooks.toast?.('🏠 你已安全待在院子里，安然度过夜晚', 'info')
+        this.hooks.onNightfall?.({ safe: true })
       }
-      this.hooks.onNightfall?.({ safe })
     }
 
     // 每帧同步给 HUD（App.vue 只做轻量展示）
@@ -1209,6 +1280,100 @@ export class FishingGame {
       night: stage === 'night',
       tsunamiIn: this.tsunamiTimeLeft(),
     })
+  }
+
+  // ==================== 联机：昼夜 / 海啸时间线同步 ====================
+  /** 联机角色：'' 单人 / 'host' 房主（权威时钟，广播快照）/ 'guest' 好友（跟随房主时钟） */
+  setNetRole(role) {
+    const r = role === 'host' || role === 'guest' ? role : ''
+    this.netRole = r
+    this.netMatch = !!r
+    this.netFollower = r === 'guest'
+    this.netClockSnap = null
+    this.netClockAt = 0
+    if (!r) {
+      this.remoteHome = true
+      this.remoteHomeAt = 0
+    }
+  }
+
+  /** 房主广播的时钟快照（随 pose 消息发出） */
+  clockSnapshot() {
+    const T = this.tsunami || {}
+    return {
+      dc: Number(this.dayCycle.toFixed(5)),
+      day: this.dayCount | 0,
+      ta: Number((T.at ?? .55).toFixed(4)),
+      tn: T.night ? 1 : 0,
+      td: T.done ? 1 : 0,
+      tac: T.active ? 1 : 0,
+      tt: Number((T.t || 0).toFixed(2)),
+    }
+  }
+
+  applyNetClock(snap) {
+    if (!snap || !this.netFollower) return
+    this.netClockSnap = snap
+    this.netClockAt = performance.now()
+  }
+
+  /**
+   * 好友端：让本地昼夜 / 海啸时间线贴住房主，同时照常触发
+   * 天黑/海啸预警、入夜结算、海啸登陆与结束等事件（具体结算仍走同一套逻辑）。
+   */
+  followNetClock(dt) {
+    const s = this.netClockSnap
+    const T = this.tsunami
+    if (!s || !T) {
+      this.updateDayCycle(dt)
+      this.updateTsunami(dt)
+      return
+    }
+    const wrap = (v) => {
+      while (v > 0.5) v -= 1
+      while (v < -0.5) v += 1
+      return v
+    }
+    const diff = wrap(s.dc - this.dayCycle)
+    if (Math.abs(diff) > 0.02) {
+      // 偏差很大（刚重连 / 刚回海面）：直接对齐房主的完整时间
+      this.dayCycle = s.dc
+      if (this.dayCount !== s.day) {
+        this.dayCount = s.day
+        this.nightPunished = false
+        this.warn30 = false
+        this.warn15 = false
+      }
+      this.updateDayFlags(this.dayCycle)
+      this.updateDayCycle(0)
+    } else {
+      // 平时缓慢贴合，不出现肉眼可见的时间跳变
+      this.dayCycle += dt / this.cycleDuration + diff * Math.min(1, dt * 8)
+      this.updateDayCycle(0)
+    }
+    // 海啸计划（登陆时刻 / 是否夜袭 / 是否已结束）以房主为准，覆盖客机本地随机抽签
+    if (this.dayCount === s.day) {
+      T.at = Number.isFinite(s.ta) ? s.ta : T.at
+      T.night = !!s.tn
+      T.done = !!s.td
+      if (T.active) {
+        // 房主那边结束了就推进到收尾；还在进行则对齐浪高时间轴
+        T.t = s.tac ? Math.max(0, Number(s.tt) || 0) : 99
+      }
+    }
+    this.updateTsunami(dt)
+  }
+
+  /** 好友是否也算「已回家」（联机对局中由对方 pose 消息里的 home 标记得出） */
+  setRemoteAtHome(atHome) {
+    this.remoteHome = !!atHome
+    this.remoteHomeAt = performance.now()
+  }
+
+  isPartnerAtHome() {
+    if (!this.netMatch) return true
+    if (!this.remoteHomeAt || performance.now() - this.remoteHomeAt > 5000) return true
+    return !!this.remoteHome
   }
 
   /** 玩家此刻是否「安全到家」：真正跨进了院子围墙里（站在门外不算） */
@@ -1522,6 +1687,12 @@ export class FishingGame {
     this.firstPerson = false
     this.followTarget.copy(this.boatPos)
     // 联机：重置时先隐藏好友的船，等新位置同步到达后再显示
+    this.detachRemoteAvatar()
+    this.remoteInterior = null
+    this.use = null
+    this.useReturn = null
+    this.useHintShown = ''
+    this.hooks.onUsePrompt?.('')
     if (this.remoteBoat) {
       this.remoteBoat.group.visible = false
       this.remoteBoat.group.scale.setScalar(1)
@@ -2248,6 +2419,9 @@ export class FishingGame {
     this.outdoorPose = { parent: player.parent, position: player.position.clone(), rotation: player.rotation.clone(), visible: player.visible }
     this.releaseControls()
     this.interior = room
+    this.use = null
+    this.useReturn = null
+    this.useHintShown = ''
     room.scene.add(player)
     player.visible = true
     player.position.set(0, .66, 3.97)
@@ -2262,6 +2436,10 @@ export class FishingGame {
 
   leaveInterior() {
     if (!this.interior) return
+    if (this.use) this.standFromFurniture()
+    this.detachRemoteAvatar()
+    this.useHintShown = ''
+    this.hooks.onUsePrompt?.('')
     const player = this.boat.player, saved = this.outdoorPose
     saved.parent.add(player)
     player.position.copy(saved.position)
@@ -2276,6 +2454,78 @@ export class FishingGame {
     this.hooks.closeShop?.()
     this.hooks.onRoom?.('')
     this.updateShopProximity()
+  }
+
+  // ==================== 室内家具互动（E 键坐下 / 躺下） ====================
+  toggleFurnitureUse() {
+    const room = this.interior
+    if (!room || room.kind !== 'home' || this.dying || this.controlLocked) return
+    if (this.use) { this.standFromFurniture(); return }
+    const spot = room.useSpotAt?.(this.boat.player.position, this.remoteInterior)
+    if (!spot) return
+    const player = this.boat.player
+    this.use = { act: spot.act, aid: spot.aid, slot: spot.slot }
+    this.useYaw = spot.yaw || 0
+    this.useReturn = { x: player.position.x, z: player.position.z, yaw: player.rotation.y }
+    this.applyUsePose(this.boat, spot)
+    this.hooks.toast?.(spot.act === 'lie' ? '🛏️ 躺下休息（按 E 起身）' : '🪑 坐下休息（按 E 起身）', 'info')
+    this.updateUsePrompt(room)
+  }
+
+  /** 从家具上起身：回到按 E 之前的站位（那里一定是空地） */
+  standFromFurniture() {
+    if (!this.use) return
+    this.use = null
+    const player = this.boat.player, back = this.useReturn
+    if (back) {
+      player.position.set(back.x, .66, back.z)
+      player.rotation.set(0, back.yaw, 0)
+    }
+    this.useReturn = null
+    this.boat.setPose?.('idle')
+    this.boat.setRun?.(false)
+    this.updateUsePrompt(this.interior)
+  }
+
+  /** 把角色摆到座位 / 床位上：坐着朝向家具正面，躺下时头朝枕头、面朝上 */
+  applyUsePose(boat, spot) {
+    const player = boat.player
+    player.position.set(spot.x, spot.y, spot.z)
+    if (spot.act === 'lie') {
+      const qy = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), spot.yaw || 0)
+      const qx = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2)
+      player.quaternion.copy(qy.multiply(qx))
+    } else {
+      player.rotation.set(0, spot.yaw || 0, 0)
+    }
+    boat.setPose?.(spot.act)
+  }
+
+  updateUsePrompt(room) {
+    let hint = ''
+    if (room && room.kind === 'home' && !this.dying) {
+      if (this.use) hint = this.use.act === 'lie' ? '起床' : '起身'
+      else hint = room.useSpotAt?.(this.boat.player.position, this.remoteInterior)?.label || ''
+    }
+    if (hint !== this.useHintShown) {
+      this.useHintShown = hint
+      this.hooks.onUsePrompt?.(hint)
+    }
+  }
+
+  /** 供联机同步：本地角色当前是否在室内、在哪个房间、坐标朝向与家具姿势 */
+  localInteriorPose() {
+    const room = this.interior
+    if (!room) return null
+    const p = this.boat.player.position
+    return {
+      kind: room.kind,
+      x: p.x, z: p.z,
+      yaw: this.use ? this.useYaw : (this.boat.player.rotation.y || 0),
+      act: this.use?.act || '',
+      aid: this.use?.aid || '',
+      slot: this.use?.slot || 0,
+    }
   }
 
   /** 上岛：船自动停靠到沙滩边缘（海边），人物下船步行 */
@@ -3511,15 +3761,18 @@ export class FishingGame {
     else this.drawRemoteLabel(name)
     this.remoteShow = false
     this.remotePose = null
+    this.remoteInterior = null
   }
 
   /** 好友离开房间：只把船从场景拿走（模型材质与本地共用，不释放） */
   removeRemotePlayer() {
+    this.detachRemoteAvatar()
     if (this.remoteBoat) this.scene.remove(this.remoteBoat.group)
     if (this.remoteLabel) this.scene.remove(this.remoteLabel.sprite)
     this.remoteBoat = null
     this.remoteLabel = null
     this.remotePose = null
+    this.remoteInterior = null
     this.remoteShow = false
   }
 
@@ -3550,37 +3803,142 @@ export class FishingGame {
     const label = this.remoteLabel
     if (!label) return
     label.name = name || '好友'
-    const ctx = label.canvas.getContext('2d')
-    const W = label.canvas.width
-    const H = label.canvas.height
-    ctx.clearRect(0, 0, W, H)
-    const text = `🤝 ${label.name}`
-    ctx.font = 'bold 58px "Microsoft YaHei", "PingFang SC", sans-serif'
-    const tw = Math.min(W - 60, ctx.measureText(text).width)
-    const bw = Math.min(W - 16, tw + 72)
-    const x = (W - bw) / 2
-    const r = 34
-    ctx.beginPath()
-    ctx.moveTo(x + r, 20)
-    ctx.lineTo(x + bw - r, 20)
-    ctx.quadraticCurveTo(x + bw, 20, x + bw, 20 + r)
-    ctx.lineTo(x + bw, H - 20 - r)
-    ctx.quadraticCurveTo(x + bw, H - 20, x + bw - r, H - 20)
-    ctx.lineTo(x + r, H - 20)
-    ctx.quadraticCurveTo(x, H - 20, x, H - 20 - r)
-    ctx.lineTo(x, 20 + r)
-    ctx.quadraticCurveTo(x, 20, x + r, 20)
-    ctx.closePath()
-    ctx.fillStyle = 'rgba(6, 32, 60, 0.82)'
-    ctx.fill()
-    ctx.lineWidth = 5
-    ctx.strokeStyle = 'rgba(143, 227, 255, 0.92)'
-    ctx.stroke()
-    ctx.fillStyle = '#eafaff'
-    ctx.textAlign = 'center'
-    ctx.textBaseline = 'middle'
-    ctx.fillText(text, W / 2, H / 2 + 3, W - 48)
+    drawNameplate(label.canvas, label.name)
     label.tex.needsUpdate = true
+  }
+
+  /** 收到好友室内状态：所在房间、位置朝向、是否坐在椅子/躺在床上 */
+  setRemoteInterior(info) {
+    if (!info || !info.kind) {
+      this.remoteInterior = null
+      return
+    }
+    const prev = this.remoteInterior
+    const now = performance.now()
+    if (!prev || prev.kind !== info.kind) {
+      this.remoteInterior = {
+        kind: info.kind,
+        x: +info.x || 0, z: +info.z || 0, yaw: +info.yaw || 0,
+        act: info.act || '', aid: info.aid || '', slot: info.slot | 0,
+        at: now, sx: NaN, sz: NaN, syaw: NaN,
+      }
+    } else {
+      prev.x = +info.x || 0
+      prev.z = +info.z || 0
+      prev.yaw = +info.yaw || 0
+      prev.act = info.act || ''
+      prev.aid = info.aid || ''
+      prev.slot = info.slot | 0
+      prev.at = now
+    }
+  }
+
+  ensureRemoteRoomLabel(room) {
+    if (this.remoteRoomLabel && this.remoteRoomLabel.parent === room.scene) return this.remoteRoomLabel
+    this.disposeRemoteRoomLabel()
+    const canvas = document.createElement('canvas')
+    canvas.width = 512
+    canvas.height = 128
+    const tex = new THREE.CanvasTexture(canvas)
+    tex.colorSpace = THREE.SRGBColorSpace
+    const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, depthTest: false })
+    const sprite = new THREE.Sprite(mat)
+    sprite.scale.set(2.3, 0.58, 1)
+    sprite.renderOrder = 40
+    room.scene.add(sprite)
+    drawNameplate(canvas, this.remoteProfile?.name || '好友')
+    tex.needsUpdate = true
+    this.remoteRoomLabel = { canvas, tex, sprite, parent: room.scene }
+    return this.remoteRoomLabel
+  }
+
+  disposeRemoteRoomLabel() {
+    const l = this.remoteRoomLabel
+    if (l) {
+      try {
+        l.sprite.removeFromParent()
+        l.tex.dispose()
+        l.sprite.material.dispose()
+      } catch { /* 忽略释放失败 */ }
+    }
+    this.remoteRoomLabel = null
+  }
+
+  /** 好友头像离开室内：把好友角色放回他自己的小船 */
+  detachRemoteAvatar() {
+    if (this.remoteInRoom) {
+      this.remoteBoat?.resetPlayer?.()
+      this.remoteInRoom = null
+      this.remotePoseKey = ''
+    }
+    this.disposeRemoteRoomLabel()
+  }
+
+  /**
+   * 室内帧：如果好友也在同一个房间（住宅 / 商店），把他的角色放进当前室内场景，
+   * 同步走动、坐下、躺下的姿势；好友离开后收回小船。
+   */
+  updateRemoteInRoom(room, dt, t) {
+    const boat = this.remoteBoat
+    const ri = this.remoteInterior
+    const player = boat?.player
+    const fresh = !!(boat && player && ri && ri.kind === room.kind && this.remoteShow !== false &&
+      performance.now() - ri.at < 6000)
+    if (!fresh) {
+      if (this.remoteInRoom) this.detachRemoteAvatar()
+      return
+    }
+    if (player.parent !== room.scene) {
+      room.scene.add(player)
+      player.visible = true
+      this.remoteInRoom = room
+      ri.sx = ri.x
+      ri.sz = ri.z
+      ri.syaw = ri.yaw
+      this.remotePoseKey = ''
+    }
+    const spot = (ri.act === 'sit' || ri.act === 'lie')
+      ? room.spotFor?.(ri.act, ri.aid, ri.slot)
+      : null
+    const label = this.ensureRemoteRoomLabel(room)
+    if (spot) {
+      const key = `${ri.act}:${ri.aid}:${ri.slot}`
+      if (this.remotePoseKey !== key) {
+        this.remotePoseKey = key
+        boat.setPose?.(ri.act)
+      }
+      const k = 1 - Math.exp(-dt * 14)
+      if (!Number.isFinite(ri.sx)) { ri.sx = spot.x; ri.sz = spot.z }
+      ri.sx += (spot.x - ri.sx) * k
+      ri.sz += (spot.z - ri.sz) * k
+      player.position.set(ri.sx, spot.y, ri.sz)
+      if (spot.act === 'lie') {
+        const qy = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), spot.yaw || 0)
+        const qx = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2)
+        player.quaternion.copy(qy.multiply(qx))
+      } else {
+        player.rotation.set(0, spot.yaw || 0, 0)
+      }
+      if (label) label.sprite.position.set(spot.x, spot.act === 'lie' ? 1.9 : 1.98, spot.z)
+      return
+    }
+    if (this.remotePoseKey) {
+      this.remotePoseKey = ''
+      boat.setPose?.('idle')
+    }
+    if (!Number.isFinite(ri.sx)) { ri.sx = ri.x; ri.sz = ri.z; ri.syaw = ri.yaw }
+    const k = 1 - Math.exp(-dt * 12)
+    ri.sx += (ri.x - ri.sx) * k
+    ri.sz += (ri.z - ri.sz) * k
+    let dy = ri.yaw - ri.syaw
+    while (dy > Math.PI) dy -= Math.PI * 2
+    while (dy < -Math.PI) dy += Math.PI * 2
+    ri.syaw += dy * k
+    player.position.set(ri.sx, .66, ri.sz)
+    player.rotation.set(0, ri.syaw, 0)
+    const moving = Math.hypot(ri.x - ri.sx, ri.z - ri.sz) > 0.035
+    boat.setRun?.(moving, 1)
+    if (label) label.sprite.position.set(ri.sx, 1.98, ri.sz)
   }
 
   /** 收到好友位置：记下目标点，渲染时平滑追过去 */
