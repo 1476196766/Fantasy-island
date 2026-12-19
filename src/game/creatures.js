@@ -239,7 +239,13 @@ export class Fish {
     const bounds = new THREE.Box3().setFromObject(model, true)
     const length = bounds.max.z - bounds.min.z
     if (!(length > 0)) throw Error('鱼体尺寸异常')
-    const k = (id === 'shark' ? 2.15 : 1.75) / length
+    /* 成品鱼模型统一按「体型档位」定长，而不是所有鱼都拉到 1.75m：
+     * 原来小丑鱼等小型鱼和大型鱼一样长，近看像巨型红鱼，压迫感过强。
+     * 现在 size 1 约 0.62m（小丑鱼/雀鲷等）、size 2 约 0.9m、size 3 约 1.25m、
+     * size 4 约 1.65m；大白鲨单独保持 2.15m。 */
+    const fishSize = FISH_TYPES.find(t => t.id === id)?.size || 2
+    const targetLength = id === 'shark' ? 2.15 : ({ 1: 0.62, 2: 0.9, 3: 1.25, 4: 1.65 }[fishSize] || 1.0)
+    const k = targetLength / length
     const center = bounds.getCenter(new THREE.Vector3())
     model.scale.multiplyScalar(k)
     model.position.addScaledVector(center, -k)
