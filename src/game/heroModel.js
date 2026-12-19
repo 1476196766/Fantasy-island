@@ -381,8 +381,10 @@ export function loadHero(url = HERO_URL) {
         async (gltf) => {
           try {
             const data = gltf.parser.json
+            // 新版压缩过的 GLB（glTF-Transform 生成）与旧版 Three 导出的结构一致：
+            // 单材质、无内嵌贴图，UV 仍沿用 FBX 的原始 UV，因此同样使用外置贴图。
             const legacy = url === HERO_URL && !data.textures?.length && data.materials?.length === 1 &&
-              data.materials[0].name === 'tripo_mat_a4b0caa1' && data.asset.generator?.startsWith('THREE.GLTFExporter')
+              data.materials[0].name === 'tripo_mat_a4b0caa1'
             if (legacy) {
               const map = await textureReady
               if (!map) throw new Error('角色贴图加载失败')

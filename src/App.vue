@@ -22,6 +22,7 @@ const canvasRef = ref(null)
 const phase = ref('menu') // menu=开始界面 playing=游戏中 paused=暂停
 // 角色 GLB（含跑步动作）与鲨鱼 GLB 就绪前先停在开始界面，避免先看到程序化占位模型
 const assetsLoading = ref(true)
+const loadingWaitSec = ref(0)
 let modelWaitStart = 0
 const shopOpen = ref(false)
 const roomKind = ref('')
@@ -291,9 +292,10 @@ function cancelUi(timer) {
 function syncAssetGate() {
   if (!assetsLoading.value) return
   if (!modelWaitStart) modelWaitStart = performance.now()
+  loadingWaitSec.value = Math.floor((performance.now() - modelWaitStart) / 1000)
   if (game?.modelsReady?.()) {
     assetsLoading.value = false
-  } else if (performance.now() - modelWaitStart > 30000) {
+  } else if (performance.now() - modelWaitStart > 45000) {
     assetsLoading.value = false
     showToast('模型载入较慢，可先进入游戏；载入完成后会自动替换', 'info')
   }
@@ -1379,7 +1381,7 @@ onBeforeUnmount(() => {
     <!-- ==================== 开始界面 ==================== -->
     <transition name="fade">
       <div v-if="phase === 'menu'" class="overlay start-screen">
-        <StartScene :resume="!!game?.paused && !gameOver" :loading="assetsLoading" @start="startGame" @invite="openLobby" />
+        <StartScene :resume="!!game?.paused && !gameOver" :loading="assetsLoading" :wait-sec="loadingWaitSec" @start="startGame" @invite="openLobby" />
       </div>
     </transition>
 

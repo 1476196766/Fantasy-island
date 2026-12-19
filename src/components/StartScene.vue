@@ -1,7 +1,7 @@
 <script setup>
 import bgUrl from '../assets/menu-bg.jpg'
 
-defineProps({ resume: Boolean, loading: Boolean })
+defineProps({ resume: Boolean, loading: Boolean, waitSec: { type: Number, default: 0 } })
 defineEmits(['start', 'invite'])
 </script>
 
@@ -30,13 +30,13 @@ defineEmits(['start', 'invite'])
       <p class="title-sub">扬 帆 出 海 · 捕 鱼 为 生 · 探 寻 深 海 的 秘 密</p>
       <button class="btn-start" :class="{ 'is-loading': loading }" :disabled="loading" @click="$emit('start')">
         <span class="btn-glow" aria-hidden="true"></span>
-        <span class="btn-txt">{{ loading ? '模型载入中…' : resume ? '继续冒险' : '开始冒险' }}</span>
+        <span class="btn-txt">{{ loading ? (waitSec > 2 ? `模型载入中… ${waitSec}s` : '模型载入中…') : resume ? '继续冒险' : '开始冒险' }}</span>
       </button>
       <button class="btn-invite" data-testid="btn-invite" @click="$emit('invite')">
         <span class="btn-invite-ico" aria-hidden="true">👥</span>
         <span>邀请好友联机</span>
       </button>
-      <p class="start-tip">{{ loading ? '正在载入角色、鲨鱼与海岛模型，请稍候…' : 'WASD 航行 · 空格捕鱼 · 升级渔具可解锁神秘海域 · 支持双人联机' }}</p>
+      <p class="start-tip">{{ loading ? (waitSec > 12 ? '正在载入角色与鲨鱼模型，网络较慢，请再稍候片刻…' : '正在载入角色与鲨鱼模型，请稍候…') : 'WASD 航行 · 空格捕鱼 · 升级渔具可解锁神秘海域 · 支持双人联机' }}</p>
     </div>
   </div>
 </template>

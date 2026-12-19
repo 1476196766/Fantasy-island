@@ -3623,12 +3623,43 @@ export class FishingGame {
   }
 
   // ==================== 免费 3D 资产加载 ====================
+  /** 单独载入开始按钮门禁需要的礁鲨模型（走三次重试） */
+  async loadSharkAssets(loader, modelBase) {
+    let sharkGltf = null
+    for (let attempt = 0; attempt < 3 && !sharkGltf; attempt++) {
+      try {
+        sharkGltf = await loader.loadAsync(`${modelBase}shark.glb`)
+      } catch (e) {
+        if (attempt < 2) {
+          console.warn(`[engine] 鲨鱼模型载入失败，第 ${attempt + 1} 次重试`, e)
+          await new Promise(r => setTimeout(r, 650 * (attempt + 1)))
+        } else {
+          console.warn('鲨鱼模型加载失败，保留程序化外形:', e)
+        }
+      }
+    }
+    if (sharkGltf) {
+      for (const sh of this.sharks) sh.useModel(sharkGltf)
+      console.log('[engine] 鲨鱼模型已启用:', sharkGltf.animations.map((a) => a.name).join(', '))
+    }
+  }
+
   async loadAssets() {
     const loader = new GLTFLoader()
     // 每个模型独立加载，贴图缺失时保留对应的原外形。
     /* 资源路径统一用 BASE_URL 拼接：托管平台可能把作品放在子路径下，
      * 写死 '/models/' 会导致 404。vite 的 base 已设为 './'。 */
     const modelBase = `${import.meta.env.BASE_URL}models/`
+    /* 第一阶段：只载入开始按钮门禁需要的核心模型（角色 GLB/贴图由 boat 并行加载，
+     * 这里先只载入礁鲨）。其余二十多个环境、鱼类、家具模型等核心模型完成后再加载，
+     * 避免它们同时抢占本就有限的带宽，把首屏「模型载入中…」拖到几分钟。 */
+    await this.loadSharkAssets(loader, modelBase)
+    if (this.boat?.isHeroSettled) {
+      for (let i = 0; i < 450 && !this.boat.isHeroSettled(); i++) {
+        await new Promise(r => setTimeout(r, 200))
+      }
+    }
+    // 第二阶段：后台补齐其余模型（不阻塞开始按钮）
     const upgrades = ['rowboat', 'clownfish', 'sea-turtle'].map(async name => {
       try {
         const { scene } = await loader.loadAsync(`${modelBase}${name}.glb`)
@@ -3670,25 +3701,6 @@ export class FishingGame {
         Fish.registerCoastModel(id, gltf, this.fish)
         this.redrawPaused = true
       }).catch(error => console.warn(`保留原鱼类模型 ${id}`, error)))
-    }
-    {
-      let sharkGltf = null
-      for (let attempt = 0; attempt < 3 && !sharkGltf; attempt++) {
-        try {
-          sharkGltf = await loader.loadAsync(`${modelBase}shark.glb`)
-        } catch (e) {
-          if (attempt < 2) {
-            console.warn(`[engine] 鲨鱼模型载入失败，第 ${attempt + 1} 次重试`, e)
-            await new Promise(r => setTimeout(r, 650 * (attempt + 1)))
-          } else {
-            console.warn('鲨鱼模型加载失败，保留程序化外形:', e)
-          }
-        }
-      }
-      if (sharkGltf) {
-        for (const sh of this.sharks) sh.useModel(sharkGltf)
-        console.log('[engine] 鲨鱼模型已启用:', sharkGltf.animations.map((a) => a.name).join(', '))
-      }
     }
     await Promise.all([environment, ...upgrades])
     // 异步模型（礁石、鲨鱼）进来后再补一遍着色器

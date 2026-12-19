@@ -476,10 +476,12 @@ export function createBoat() {
   const HERO_FOOT = -0.509   // 程序化角色的脚底（局部坐标）
   let hero = null
   let heroReady = false
+  let heroSettled = false   // 角色模型已成功或已进入最终回退（用于让次要模型延后加载）
   let heroMoving = false
 
   loadHero()
     .then((h) => {
+      heroSettled = true
       if (!h?.root) return
       const k = HERO_H / Math.max(0.001, h.size.y)
       h.root.scale.setScalar(k)
@@ -502,7 +504,7 @@ export function createBoat() {
       }
       window.__hero = h
     })
-    .catch((e) => console.warn('[hero] 载入失败，继续使用程序化角色', e))
+    .catch((e) => { heroSettled = true; console.warn('[hero] 载入失败，继续使用程序化角色', e) })
 
   /** 岛上移动时播放跑步动画；回到船上 / 站住时回到站立姿势（不播放动画） */
   function setRun(on, rate = 1) {
@@ -652,7 +654,7 @@ export function createBoat() {
   return {
     group, player,
     setShipModel, update, setArmSwing, startCatchAction, setCinematic,
-    setRun, isHeroReady: () => heroReady,
+    setRun, isHeroReady: () => heroReady, isHeroSettled: () => heroSettled,
     // 人鱼王国要克隆主角本体（同一张脸 / 同一身衣服），这里把载入结果交出去
     getHero: () => hero,
   }
