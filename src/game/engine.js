@@ -4038,6 +4038,10 @@ export class FishingGame {
     const jobs = []
     // 礁鲨：核心模型，优先请求（含三次重试）
     jobs.push(track('shark', this.loadSharkAssets(loader, modelBase)))
+    // 人鱼公主模型（GLB + 外置贴图）：提前载好，进王国时直接替换程序化人鱼
+    jobs.push(track('princess', import('./princessModel.js').then(m => m.preloadPrincess()).catch(e => {
+      console.warn('人鱼公主模型加载失败，保留程序化人鱼:', e)
+    })))
     // 木船、小丑鱼、海龟
     for (const name of ['rowboat', 'clownfish', 'sea-turtle']) {
       jobs.push(track(`upgrade:${name}`, (async () => {

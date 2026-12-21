@@ -21,6 +21,7 @@ import { reef, shellRoof } from './reef.js'
 import { KingdomSolids } from './kingdomSolids.js'
 import { KINGDOM, KEY, JEWELS, JEWEL_COUNT } from './kingdomConfig.js'
 import { createMermaid } from './mermaid.js'
+import { createPrincessModel } from './princessModel.js'
 import { createDiver } from './diver.js'
 import { createAnimeGirl } from './character.js'
 import { clone as skeletonClone } from 'three/addons/utils/SkeletonUtils.js'
@@ -39,7 +40,8 @@ function sandHeight({ x, z }) {
 const PLAYER_H = 1.35                   // 人鱼在世界里的身高（米）
 const P_Y_OFF = PLAYER_H * 0.5          // 玩家坐标记在身体中心，模型原点在脚底
 const TARGET = new THREE.Vector3(KINGDOM.cage.x, KINGDOM.cage.y, KINGDOM.cage.z)
-const RESCUE_TIME = 3.1                 // 宫门打开 + 公主游到玩家面前的演出时长
+const RESCUE_TIME = 5.6                 // 宫门打开 + 公主慢慢游到玩家面前的演出时长
+const TALK_DELAY = 0.6                  // 公主在玩家面前停稳后，隔一小会儿再开口
 const OUTRO_TIME = 2.8                  // 「敬请期待」字幕停留多久后出现两个选择
 // 公主道谢对白：前两句逐句点击，收下礼物后公主再说第 3 句（pearl），之后才进入「敬请期待」字幕
 const RESCUE_LINES = ['多亏有你，谢谢你救了我。', '这是送你的神秘礼物。']
@@ -190,6 +192,7 @@ export class MermaidKingdom {
     this.diveTimer = 0
     this.nearCage = false
     this.rescueT = -1
+    this.rescueTalkDelay = 0
     this.outroT = 0
     this.missionDone = false
     this.rewardClaimed = false
@@ -1456,18 +1459,61 @@ export class MermaidKingdom {
     crown.position.set(0, 1.52, 0)
     crown.rotation.x = Math.PI / 2
     princess.root.add(crown)
+    const crownParts = [crown]
     for (let i = 0; i < 5; i++) {
       const a = (i / 5) * Math.PI * 2
       const spike = new THREE.Mesh(new THREE.ConeGeometry(0.035, 0.16, 6), this.mats.gold)
       spike.position.set(Math.cos(a) * 0.19, 1.6, Math.sin(a) * 0.19)
       princess.root.add(spike)
+      crownParts.push(spike)
     }
+    princess.crown = crownParts
     princess.root.position.set(0, y0, 0)
     princess.root.rotation.y = Math.PI
     g.add(princess.root)
     this.princess = princess
     this.princessHome = new THREE.Vector3(0, y0, 0)
+    this.attachPrincessModel(princess)
+  }
 
+  /** 外部模型就绪后，把程序化王冠改成贴合新模型头顶的小金冠（位置按模型实测头顶） */
+  fitCrownToModel(princess) {
+    const [crown, ...spikes] = princess.crown || []
+    if (!crown) return
+    crown.geometry.dispose()
+    crown.geometry = new THREE.TorusGeometry(0.115, 0.02, 8, 20)
+    crown.position.set(0.06, 1.30, -0.11)
+    crown.rotation.set(Math.PI / 2, 0, 0)
+    spikes.forEach((sp, i) => {
+      const a = (i / 5) * Math.PI * 2
+      sp.geometry.dispose()
+      sp.geometry = new THREE.ConeGeometry(0.02, 0.085, 6)
+      sp.position.set(0.06 + Math.cos(a) * 0.115, 1.355, -0.11 + Math.sin(a) * 0.115)
+    })
+  }
+
+  /**
+   * 用外部人鱼公主模型（Tripo 模型，无骨骼）替换程序化身体。
+   * 程序化人鱼先当占位，模型就绪后隐藏，只保留 root 上的金王冠；
+   * 外部模型接口与 createMermaid 一致，update 里做上下漂动与轻微摆动。
+   */
+  attachPrincessModel(princess) {
+    const model = createPrincessModel({ height: PLAYER_H })
+    princess.root.add(model.root)
+    princess.external = model
+    princess.update = (dt, t, s) => model.update(dt, t, s)
+    const useExternal = () => {
+      if (this.princess !== princess) return
+      // 隐藏程序化身体，保留王冠（挂在 root 上，不属于 visual）
+      if (princess.visual) princess.visual.visible = false
+      if (princess.tail) princess.tail.visible = false
+      if (princess.fin) princess.fin.visible = false
+      if (princess.belt) princess.belt.visible = false
+      this.fitCrownToModel(princess)
+      princess.isExternal = true
+    }
+    if (model.ready) useExternal()
+    else model.onReady = useExternal
   }
 
   /* ------------------------------------------------------------
@@ -1849,17 +1895,23 @@ export class MermaidKingdom {
       this.remoteCur = null
     }
     this.buildPlayer()
-    const oldPrincess = this.princess.root
-    this.buildPrincess(this.cage, this.cage.scale.x, this.princessHome.y)
-    for (const [current, previous] of [[this.human, oldHuman], [this.player, oldDiver], [this.princess.root, oldPrincess]]) {
+    // 公主已经换成外部模型时不再重建（模型与主角身体无关），只替换主角
+    const rebuildPrincess = !this.princess?.isExternal
+    const oldPrincess = rebuildPrincess ? this.princess.root : null
+    if (rebuildPrincess) this.buildPrincess(this.cage, this.cage.scale.x, this.princessHome.y)
+    const swaps = [[this.human, oldHuman], [this.player, oldDiver]]
+    if (oldPrincess) swaps.push([this.princess.root, oldPrincess])
+    for (const [current, previous] of swaps) {
       current.visible = previous.visible
       current.position.copy(previous.position)
       current.quaternion.copy(previous.quaternion)
       current.scale.copy(previous.scale)
       previous.removeFromParent()
     }
+    const oldRoots = [oldHuman, oldDiver]
+    if (oldPrincess) oldRoots.push(oldPrincess)
     const materials = new Set(), geometries = new Set()
-    for (const root of [oldHuman, oldDiver, oldPrincess]) root.traverse(o => {
+    for (const root of oldRoots) root.traverse(o => {
       if (o.geometry) geometries.add(o.geometry)
       if (o.material) for (const m of [].concat(o.material)) materials.add(m)
     })
@@ -2865,11 +2917,19 @@ export class MermaidKingdom {
       if (k >= 1 && !this.missionDone) {
         this.missionDone = true
         this.phase = 'rescueDialogue'
+        this.rescueTalkDelay = TALK_DELAY
         this.setPrincessWorld(this.rescueSpot.x, this.rescueSpot.y, this.rescueSpot.z)
         this.princess.root.rotation.y =
           Math.atan2(this.pos.x - this.rescueSpot.x, this.pos.z - this.rescueSpot.z) + Math.PI
-        // 公主一句一句地说，每句都需要点击推进；收下礼物后还有第 3 句
-        this.startDialogue(RESCUE_LINES, 'rescue')
+      }
+    } else if (this.phase === 'rescueDialogue' && !this.dialogue.active && !this.rewardClaimed) {
+      // 公主在玩家面前停稳后，隔一小会儿再开口，一句一句地说（每句点击推进）
+      if (this.rescueTalkDelay > 0) {
+        this.rescueTalkDelay -= dt
+        if (this.rescueTalkDelay <= 0) {
+          this.rescueTalkDelay = 0
+          this.startDialogue(RESCUE_LINES, 'rescue')
+        }
       }
     } else if (this.phase === 'outro') {
       // 「游戏还在探索中……，请敬请期待。」字幕展示完毕 → 出现两个选择
@@ -2909,6 +2969,7 @@ export class MermaidKingdom {
       this.rewardClaimed = false
     }
     this.rescueT = -1
+    this.rescueTalkDelay = 0
     this.outroT = 0
     this.cardVisible = false
     this.diveTimer = 0
