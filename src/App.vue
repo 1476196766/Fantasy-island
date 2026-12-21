@@ -115,20 +115,29 @@ function onJewelFragments(n, t) {
 }
 function onKeyReady() {
   jewelKey.value = true
-  showToast('钥匙已合成：前往宫殿中央的房间', 'success')
+  showToast('钥匙已合成：前往宫殿正门，按空格开门', 'success')
 }
 function onRescueStart() {
-  showToast('钥匙插入锁孔，牢门正在打开……', 'success')
+  showToast('钥匙插入宫殿大门锁孔，大门正在打开……', 'success')
 }
 function onRescueDone() {
   realmMissionDone.value = true
 }
 function onRealmReward(reward) {
   if (!reward || reward.id !== 'super-ten-thousand-year-pearl') return
-  showToast(`获得人鱼王国宝藏：${reward.name}`, 'success')
+  showToast(`收下神秘礼物：${reward.name}`, 'success')
 }
 function onRealmPhase(p) {
   realmPhase.value = p
+}
+/** 人鱼王国结局里选择「游戏结束」→ 弹出顺利通关卡片与庆祝彩带 */
+function onRealmFinish() {
+  game?.kingdom?.finishGame?.()
+}
+/** 人鱼王国结局里选择「再来一局」→ 清空工具、金币、道具等全部本局进度并重新开局 */
+function onRealmReplay() {
+  if (mp.started) requestRematch()
+  else restart()
 }
 
 const capsuleProgress = computed(() => `${Math.min(state.fragments, FRAG_TOTAL)}/${FRAG_TOTAL}`)
@@ -1691,6 +1700,8 @@ onBeforeUnmount(() => {
       :mission-done="realmMissionDone"
       :phase="realmPhase"
       @leave="leaveMermaid"
+      @finish="onRealmFinish"
+      @replay="onRealmReplay"
     />
 
     <!-- ==================== 昼夜指示器 ==================== -->

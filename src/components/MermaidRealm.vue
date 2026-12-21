@@ -23,8 +23,9 @@ const props = defineProps({
   missionDone: { type: Boolean, default: false },
   phase: { type: String, default: '' },
 })
-const emit = defineEmits(['leave'])
+const emit = defineEmits(['leave', 'finish', 'replay'])
 
+const END_PHASES = ['rescue', 'rescueDialogue', 'outro', 'choice', 'victory']
 const shown = ref('')
 let typer = 0
 watch(
@@ -47,9 +48,43 @@ onUnmounted(() => clearInterval(typer))
 
 const page = computed(() => `${Math.min(props.dialogue.index + 1, props.dialogue.lines?.length || 1)} / ${props.dialogue.lines?.length || 1}`)
 const pct = computed(() => Math.min(100, (props.fragments / props.target) * 100))
-const showHud = computed(() => props.phase && props.phase !== 'intro' && props.phase !== 'card')
+const showHud = computed(() => props.phase && props.phase !== 'intro' && props.phase !== 'card' && !END_PHASES.includes(props.phase) && !props.missionDone)
+const showCtrl = computed(() => !props.card && !END_PHASES.includes(props.phase))
+const showOutro = computed(() => !props.missionDone && (props.phase === 'outro' || props.phase === 'choice'))
+const showChoice = computed(() => !props.missionDone && props.phase === 'choice')
+const showVictory = computed(() => props.missionDone || props.phase === 'victory')
+const showLeave = computed(() => !props.missionDone && !END_PHASES.includes(props.phase))
+const nextLabel = computed(() => {
+  const d = props.dialogue
+  if (d.kind === 'rescue' && d.index >= (d.lines?.length || 0) - 1) return '点击鼠标左键 · 收下礼物'
+  return '点击鼠标左键 · 继续'
+})
 const fmt = (n) => n.toLocaleString('en-US')
 const pearls = [8, 22, 38, 50, 62, 78, 92]
+
+/* 庆祝彩带：固定生成一组，避免每次重渲染跳动；颜色与海蓝、珍珠金呼应 */
+const CONFETTI_COLORS = ['#ffd76a', '#ffe9a8', '#ff9ec4', '#ffb37a', '#8ff2e8', '#9fd0ff', '#c9a6ff', '#fff6e0']
+const confetti = Array.from({ length: 76 }, (_, i) => {
+  const round = i % 3 === 0
+  const longRibbon = i % 5 === 0
+  const size = 6 + (i % 7)
+  const left = (i * 37.7 + i * i * 1.9) % 100
+  const sway = ((i % 2 ? 1 : -1) * (18 + (i * 11) % 52)).toFixed(0)
+  return {
+    id: i,
+    style: {
+      left: left.toFixed(2) + '%',
+      width: (round ? size : longRibbon ? 5 : size) + 'px',
+      height: (round ? size : longRibbon ? 20 + (i % 9) : size * 0.42) + 'px',
+      background: CONFETTI_COLORS[i % CONFETTI_COLORS.length],
+      borderRadius: round ? '50%' : '2px',
+      animationDelay: ((i * 0.173) % 2.8).toFixed(2) + 's',
+      animationDuration: (2.7 + ((i * 0.37) % 2.5)).toFixed(2) + 's',
+      '--sway': sway + 'px',
+      '--rot': (i * 47) % 360 + 'deg',
+    },
+  }
+})
 </script>
 
 <template>
@@ -74,7 +109,7 @@ const pearls = [8, 22, 38, 50, 62, 78, 92]
           <p class="sub-text">{{ shown }}<span class="caret">▍</span></p>
           <div class="sub-foot">
             <span class="page">{{ page }}</span>
-            <span class="next">点击鼠标左键 · 继续</span>
+            <span class="next">{{ nextLabel }}</span>
           </div>
         </div>
       </div>
@@ -108,7 +143,7 @@ const pearls = [8, 22, 38, 50, 62, 78, 92]
 
     <!-- ==================== 操作提示 ==================== -->
     <transition name="sub">
-      <div v-if="!card" class="ctrl-hint">
+      <div v-if="showCtrl" class="ctrl-hint">
         <strong>WASD 游动 · Shift 加速</strong>
         <span>按住鼠标中键转视角 · 滚轮缩放 · Q/E 升降</span>
       </div>
@@ -131,7 +166,7 @@ const pearls = [8, 22, 38, 50, 62, 78, 92]
           <span class="fh-num">{{ fmt(fragments) }}<i>/{{ fmt(target) }}</i></span>
         </div>
         <div class="fh-bar"><div class="fh-fill" :style="{ width: pct + '%' }"></div></div>
-        <div v-if="hasKey" class="fh-key">🗝 钥匙已合成 · 前往宫殿中央的房间</div>
+        <div v-if="hasKey" class="fh-key">🗝 钥匙已合成 · 前往宫殿正门开门</div>
       </div>
     </transition>
 
@@ -145,23 +180,53 @@ const pearls = [8, 22, 38, 50, 62, 78, 92]
       </div>
     </transition>
 
-    <!-- ==================== 结算 ==================== -->
+    <!-- ==================== 敬请期待字幕 ==================== -->
+    <transition name="outro">
+      <div v-if="showOutro" class="outro-wrap">
+        <span class="outro-orn left">✦</span>
+        <p class="outro-text">游戏还在探索中……，请敬请期待。</p>
+        <span class="outro-orn right">✦</span>
+      </div>
+    </transition>
+
+    <!-- ==================== 结局分支：游戏结束 / 再来一局 ==================== -->
+    <transition name="choice">
+      <div v-if="showChoice" class="choice-wrap">
+        <button class="choice-btn finish" @click="emit('finish')">
+          <span class="cb-icon">✦</span>
+          <span class="cb-main">游戏结束</span>
+          <span class="cb-sub">查看通关卡片</span>
+        </button>
+        <button class="choice-btn replay" @click="emit('replay')">
+          <span class="cb-icon">↻</span>
+          <span class="cb-main">再来一局</span>
+          <span class="cb-sub">工具与金币清零重开</span>
+        </button>
+      </div>
+    </transition>
+
+    <!-- ==================== 顺利通关卡片 + 庆祝彩带 ==================== -->
     <transition name="fade">
-      <div v-if="missionDone" class="done-wrap">
-        <div class="done-card">
-          <div class="done-crest">✦</div>
-          <div class="reward-pearl" aria-hidden="true"><span></span></div>
-          <h2>人鱼王国的宝藏</h2>
-          <h3>超级万年珍珠</h3>
-          <p>你已完成神秘任务，获得人鱼王国的珍宝。<br />这颗珍珠将带你前往更加神秘的海域。</p>
-          <div class="explore-next">游戏还在探索中……，请敬请期待。</div>
-          <button class="done-btn" @click="emit('leave')">返回海面</button>
+      <div v-if="showVictory" class="victory-wrap">
+        <div class="confetti" aria-hidden="true">
+          <i v-for="c in confetti" :key="c.id" :style="c.style"></i>
+        </div>
+        <div class="victory-card">
+          <div class="vc-halo"></div>
+          <div class="vc-top">✦ 人鱼王国 ✦</div>
+          <div class="vc-pearl" aria-hidden="true"><span></span></div>
+          <h2>顺利通关</h2>
+          <p class="vc-sub">多亏有你，人鱼公主重获自由<br />人鱼王国重归安宁，神秘海域的故事仍在继续</p>
+          <div class="vc-actions">
+            <button class="done-btn" @click="emit('replay')">再来一局</button>
+            <button class="done-btn ghost" @click="emit('leave')">返回海面</button>
+          </div>
         </div>
       </div>
     </transition>
 
     <!-- ==================== 常驻退出 ==================== -->
-    <button v-if="!missionDone" class="leave-btn" @click="emit('leave')">离开人鱼王国</button>
+    <button v-if="showLeave" class="leave-btn" @click="emit('leave')">离开人鱼王国</button>
   </div>
 </template>
 
@@ -474,45 +539,195 @@ const pearls = [8, 22, 38, 50, 62, 78, 92]
 .pick-enter-from { opacity: 0; transform: translateX(-50%) translateY(10px); }
 .pick-leave-to { opacity: 0; transform: translateX(-50%) translateY(-18px); }
 
-/* ---------------- 结算 ---------------- */
-.done-wrap {
+/* ---------------- 敬请期待字幕 ---------------- */
+.outro-wrap {
+  position: absolute;
+  left: 50%;
+  top: 15%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  width: min(760px, 90vw);
+  padding: 15px 24px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(6, 30, 56, 0), rgba(8, 42, 74, 0.84) 16%, rgba(8, 42, 74, 0.84) 84%, rgba(6, 30, 56, 0));
+  border-top: 1px solid rgba(255, 236, 180, 0.45);
+  border-bottom: 1px solid rgba(255, 236, 180, 0.45);
+  text-align: center;
+}
+.outro-text {
+  margin: 0;
+  font-size: clamp(17px, 2.1vw, 25px);
+  font-weight: 600;
+  letter-spacing: 3px;
+  color: #fff4d6;
+  text-shadow: 0 0 18px rgba(255, 214, 120, 0.75), 0 0 36px rgba(120, 224, 255, 0.5), 0 2px 4px rgba(0, 0, 0, 0.6);
+  animation: outroGlow 2.4s ease-in-out infinite;
+}
+.outro-orn { color: #ffe29a; font-size: 18px; opacity: 0.85; animation: breathe 2.2s ease-in-out infinite; }
+@keyframes outroGlow {
+  50% { text-shadow: 0 0 26px rgba(255, 224, 150, 0.95), 0 0 48px rgba(130, 230, 255, 0.65), 0 2px 4px rgba(0, 0, 0, 0.6); }
+}
+.outro-enter-active { transition: opacity 0.6s ease, transform 0.6s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.outro-leave-active { transition: opacity 0.35s ease; }
+.outro-enter-from { opacity: 0; transform: translate(-50%, -42%) scale(0.94); }
+.outro-leave-to { opacity: 0; }
+
+/* ---------------- 结局选择 ---------------- */
+.choice-wrap {
+  position: absolute;
+  left: 50%;
+  bottom: 11%;
+  transform: translateX(-50%);
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 18px;
+  width: min(520px, 92vw);
+  pointer-events: none;
+  z-index: 5;
+}
+.choice-btn {
+  pointer-events: auto;
+  cursor: pointer;
+  flex: 1 1 170px;
+  min-width: 160px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 12px 22px 10px;
+  border-radius: 18px;
+  border: 1px solid transparent;
+  font-family: inherit;
+  transition: transform 0.18s ease, filter 0.18s ease, box-shadow 0.18s ease;
+}
+.choice-btn:hover { transform: translateY(-2px) scale(1.03); filter: brightness(1.08); }
+.choice-btn:active { transform: translateY(0) scale(0.99); }
+.cb-icon { font-size: 15px; line-height: 1; }
+.cb-main { font-size: 17px; font-weight: 700; letter-spacing: 3px; }
+.cb-sub { font-size: 10px; letter-spacing: 1px; opacity: 0.78; }
+.choice-btn.finish {
+  color: #082f49;
+  background: linear-gradient(160deg, #fff7d8 0%, #ffe29a 48%, #ffc76e 100%);
+  border-color: rgba(255, 255, 255, 0.85);
+  box-shadow: 0 10px 26px rgba(255, 190, 80, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+.choice-btn.replay {
+  color: #eafcff;
+  background: linear-gradient(160deg, rgba(32, 120, 160, 0.92), rgba(10, 52, 88, 0.94));
+  border-color: rgba(150, 236, 255, 0.65);
+  box-shadow: 0 10px 26px rgba(40, 170, 220, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+}
+.choice-enter-active { transition: opacity 0.5s ease, transform 0.5s cubic-bezier(0.2, 1.2, 0.3, 1); }
+.choice-leave-active { transition: opacity 0.3s ease; }
+.choice-enter-from { opacity: 0; transform: translateX(-50%) translateY(16px) scale(0.94); }
+.choice-leave-to { opacity: 0; }
+
+/* ---------------- 顺利通关 + 彩带 ---------------- */
+.victory-wrap {
   position: absolute;
   inset: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: radial-gradient(ellipse at 50% 45%, rgba(8, 60, 96, 0.55), rgba(2, 12, 24, 0.9));
+  background: radial-gradient(ellipse at 50% 44%, rgba(12, 54, 94, 0.42), rgba(2, 10, 24, 0.68));
   pointer-events: auto;
+  overflow: hidden;
 }
-.done-card {
+.victory-card {
+  position: relative;
+  z-index: 4;
+  width: min(460px, 88vw);
+  padding: 32px 38px 30px;
   text-align: center;
-  padding: 38px 48px 32px;
-  border-radius: 24px;
-  background: linear-gradient(170deg, rgba(14, 62, 96, 0.9), rgba(6, 26, 46, 0.95));
-  border: 2px solid rgba(180, 240, 255, 0.4);
-  box-shadow: 0 0 60px rgba(90, 200, 255, 0.35);
+  border-radius: 28px;
   color: #eafaff;
+  background: linear-gradient(165deg, rgba(18, 74, 108, 0.94), rgba(6, 26, 50, 0.97));
+  border: 2px solid rgba(255, 224, 150, 0.62);
+  box-shadow:
+    0 0 0 1px rgba(140, 236, 255, 0.28),
+    0 24px 70px rgba(0, 12, 30, 0.62),
+    0 0 70px rgba(90, 205, 255, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.25);
+  animation: victoryPop 0.7s cubic-bezier(0.2, 1.3, 0.35, 1) both;
 }
-.done-crest { font-size: 34px; color: #ffe9a2; text-shadow: 0 0 22px rgba(255, 225, 145, 0.9); }
-.reward-pearl { width: 82px; height: 82px; margin: 4px auto 10px; display: grid; place-items: center; border-radius: 50%; background: radial-gradient(circle at 34% 27%, #fff 0 8%, #e8ffff 19%, #9de9f4 43%, #6379c4 68%, #26356c 100%); box-shadow: 0 0 28px rgba(145, 231, 255, 0.75), inset -9px -10px 18px rgba(29, 34, 88, 0.48); }
-.reward-pearl span { width: 22px; height: 22px; border-radius: 50%; background: rgba(255,255,255,.9); filter: blur(7px); }
-.done-card h2 { margin: 4px 0 3px; font-size: 23px; letter-spacing: 3px; }
-.done-card h3 { margin: 0 0 12px; color: #ffe39b; font-size: 20px; letter-spacing: 2px; text-shadow: 0 0 16px rgba(255, 211, 120, .5); }
-.done-card p { margin: 0 0 14px; font-size: 14px; line-height: 1.9; color: #b9d9e8; }
-.explore-next { margin: 0 auto 20px; color: #f2e7c2; font-size: 16px; line-height: 1.75; letter-spacing: 1px; }
+@keyframes victoryPop {
+  0% { opacity: 0; transform: scale(0.82) translateY(18px); }
+  100% { opacity: 1; transform: scale(1) translateY(0); }
+}
+.vc-halo { position: absolute; inset: -2px; border-radius: inherit; pointer-events: none; box-shadow: inset 0 0 42px rgba(255, 221, 140, 0.16); }
+.vc-top { font-size: 12px; letter-spacing: 6px; color: #ffe4a6; opacity: 0.9; }
+.vc-pearl {
+  width: 84px;
+  height: 84px;
+  margin: 12px auto 10px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: radial-gradient(circle at 34% 27%, #fff 0 8%, #e8ffff 19%, #9de9f4 43%, #6379c4 68%, #26356c 100%);
+  box-shadow: 0 0 30px rgba(145, 231, 255, 0.75), inset -9px -10px 18px rgba(29, 34, 88, 0.48);
+  animation: pearlFloat 2.6s ease-in-out infinite;
+}
+.vc-pearl span { width: 22px; height: 22px; border-radius: 50%; background: rgba(255, 255, 255, 0.9); filter: blur(7px); }
+@keyframes pearlFloat { 50% { transform: translateY(-5px) scale(1.04); } }
+.victory-card h2 {
+  margin: 4px 0 10px;
+  font-size: 34px;
+  letter-spacing: 8px;
+  color: #fff4cc;
+  text-shadow: 0 0 22px rgba(255, 210, 110, 0.72), 0 2px 4px rgba(0, 0, 0, 0.45);
+}
+.vc-sub { margin: 0 0 22px; font-size: 14px; line-height: 1.9; color: #c3e2f0; letter-spacing: 0.6px; }
+.vc-actions { display: flex; justify-content: center; gap: 14px; flex-wrap: wrap; }
 .done-btn {
   pointer-events: auto;
   cursor: pointer;
   border: none;
-  padding: 10px 34px;
+  padding: 10px 30px;
   border-radius: 999px;
+  font-family: inherit;
   font-size: 15px;
+  font-weight: 600;
   letter-spacing: 2px;
   color: #053248;
-  background: linear-gradient(90deg, #8ff2e8, #ffe08a);
-  box-shadow: 0 8px 24px rgba(140, 240, 230, 0.4);
+  background: linear-gradient(90deg, #ffe29a, #fff0c2);
+  box-shadow: 0 8px 24px rgba(255, 210, 120, 0.38);
+  transition: transform 0.16s ease, filter 0.16s ease;
 }
-.done-btn:hover { filter: brightness(1.08); }
+.done-btn:hover { filter: brightness(1.06); transform: translateY(-1px); }
+.done-btn.ghost {
+  color: #d8f4ff;
+  background: rgba(10, 54, 84, 0.7);
+  border: 1px solid rgba(160, 232, 255, 0.5);
+  box-shadow: none;
+}
+.confetti { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 6; }
+.confetti i {
+  position: absolute;
+  top: -10vh;
+  display: block;
+  opacity: 0;
+  animation-name: confettiFall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+  will-change: transform, opacity;
+}
+@keyframes confettiFall {
+  0% { opacity: 0; transform: translate3d(0, -12vh, 0) rotate(0deg) rotateY(0deg); }
+  6% { opacity: 1; }
+  35% { transform: translate3d(var(--sway), 30vh, 0) rotate(calc(var(--rot) + 200deg)) rotateY(360deg); }
+  70% { transform: translate3d(calc(var(--sway) * -0.7), 74vh, 0) rotate(calc(var(--rot) + 520deg)) rotateY(720deg); }
+  100% { opacity: 0.95; transform: translate3d(calc(var(--sway) * 0.35), 116vh, 0) rotate(calc(var(--rot) + 880deg)) rotateY(1080deg); }
+}
+@media (max-width: 640px) {
+  .choice-wrap { bottom: 8%; gap: 12px; }
+  .choice-btn { min-width: 140px; padding: 10px 14px 9px; }
+  .victory-card { padding: 26px 22px 24px; }
+  .victory-card h2 { font-size: 28px; letter-spacing: 6px; }
+}
 
 .leave-btn {
   pointer-events: auto;

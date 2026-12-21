@@ -12,7 +12,8 @@
  *    · 光柱、气泡、鱼群等氛围
  *
  *  玩法状态机也在这里：intro → card → ready → dive → quest → collect
- *  → key → rescue → done。对白 / HUD 通过 hooks 交给 Vue 显示。
+ *  → key → rescue → rescueDialogue → outro → choice → victory。
+ *  对白 / HUD 通过 hooks 交给 Vue 显示。
  * ============================================================
  */
 import * as THREE from 'three'
@@ -38,6 +39,9 @@ function sandHeight({ x, z }) {
 const PLAYER_H = 1.35                   // 人鱼在世界里的身高（米）
 const P_Y_OFF = PLAYER_H * 0.5          // 玩家坐标记在身体中心，模型原点在脚底
 const TARGET = new THREE.Vector3(KINGDOM.cage.x, KINGDOM.cage.y, KINGDOM.cage.z)
+const RESCUE_TIME = 3.1                 // 宫门打开 + 公主游到玩家面前的演出时长
+const OUTRO_TIME = 2.8                  // 「敬请期待」字幕停留多久后出现两个选择
+const EMPTY_KEYS = new Set()
 
 /** 海床高度（摆放物体和生成网格共用同一套公式） */
 function smoothstep(a, b, x) {
@@ -183,9 +187,17 @@ export class MermaidKingdom {
     this.diveTimer = 0
     this.nearCage = false
     this.rescueT = -1
+    this.outroT = 0
     this.missionDone = false
     this.rewardClaimed = false
     this.cardVisible = false
+    this.gateDoors = []
+    this.gateWorld = null
+    this.gateFloorY = null
+    this.rescueSpot = null
+    this.rescueGate = null
+    this.rescueFrom = null
+    this.rewardPearlAnchor = null
     this.nightCycle = 0.12
     this.nightBlend = 0
     this.nightSkyStars = null
@@ -1069,10 +1081,11 @@ export class MermaidKingdom {
       put(g, new THREE.BoxGeometry(w, 0.08, 0.20), this.mats.gold, 0, top - 0.02, z - 0.62)
     }
 
-    /* ---- 封闭下层宫墙：只留正面主入口，其余外墙连续不透视 ---- */
-    const entranceCenter = Math.PI / 2
-    const entranceHalf = 0.34
-    const wallStart = entranceCenter - entranceHalf
+    /* ---- 封闭下层宫墙：正对长阶（+Z）只留正面一道主入口，其余外墙连续不透视 ---- */
+    const entranceCenter = 0          // CylinderGeometry 的 0 角朝 +Z，正好对齐正面长阶
+    const entranceHalf = 0.36
+    // 墙体从门洞右缘开始正扫一整圈，恰好把 (-entranceHalf, +entranceHalf) 留成门洞
+    const wallStart = entranceCenter + entranceHalf
     const wallSpan = Math.PI * 2 - entranceHalf * 2
     const wallMat = patchKingdomMaterial(new THREE.MeshStandardMaterial({
       color: 0xfff2dc, roughness: 0.26, metalness: 0.20,
@@ -1091,8 +1104,81 @@ export class MermaidKingdom {
         Math.sin(a) * (R + 0.47), FLOOR + H_LOW / 2, Math.cos(a) * (R + 0.47), 0, a, 0)
       accent.userData.dynamic = false
     }
-    put(g, new THREE.BoxGeometry(2 * R * Math.sin(entranceHalf) + 1.2, 0.82, 0.8), this.mats.gold,
-      0, FLOOR + H_LOW + 0.18, R * Math.cos(entranceHalf), 0, 0, 0)
+    const gateHalf = R * Math.sin(entranceHalf)          // 门洞半宽（局部）
+    const gateZ = R * Math.cos(entranceHalf) + 0.10      // 门扇所在平面
+    const GATE_H = H_LOW - 0.62
+    // 门楣、暖光门额与半圆金拱：贴在宫殿外立面上（略突出墙面，避免被上层实墙挡住）
+    const portalZ = R + 0.35
+    put(g, new THREE.BoxGeometry(gateHalf * 2 + 1.8, 1.05, 1.20), this.mats.gold,
+      0, FLOOR + H_LOW + 0.10, portalZ, 0, 0, 0)
+    put(g, new THREE.BoxGeometry(gateHalf * 2 - 0.3, 0.74, 0.42), this.mats.window,
+      0, FLOOR + GATE_H + 0.31, gateZ + 0.42, 0, 0, 0)
+    for (let i = 0; i <= 8; i++) {
+      const a = Math.PI * (0.06 + 0.11 * i)
+      const r = gateHalf + 0.55
+      put(g, new THREE.SphereGeometry(0.24, 10, 8), i % 2 ? this.mats.windowWarm : this.mats.pearl,
+        Math.cos(a) * r, FLOOR + GATE_H + 0.72 + Math.sin(a) * r, portalZ + 0.52)
+    }
+    put(g, new THREE.TorusGeometry(gateHalf + 0.55, 0.32, 10, 44, Math.PI), this.mats.gold,
+      0, FLOOR + GATE_H + 0.72, portalZ + 0.26, 0, 0, 0)
+
+    /* ---- 正门：双开金门，关着时与实墙一起封死宫殿；钥匙开门时向外旋开 ---- */
+    const gateDoorMat = patchKingdomMaterial(new THREE.MeshStandardMaterial({
+      color: 0x1b5a82, roughness: 0.22, metalness: 0.52,
+      emissive: 0x0a2740, emissiveIntensity: 0.55,
+    }), 'pearl')
+    const gateDoors = []
+    for (const sx of [-1, 1]) {
+      const hinge = new THREE.Group()
+      hinge.position.set(sx * gateHalf, FLOOR, gateZ)
+      const leaf = new THREE.Group()
+      const lw = gateHalf
+      const cx = -sx * lw / 2
+      // 主门扇：深海蓝珍珠底
+      put(leaf, new THREE.BoxGeometry(lw - 0.10, GATE_H, 0.50), gateDoorMat, cx, GATE_H / 2, 0)
+      // 金框：内外竖边 + 上下横梁
+      put(leaf, new THREE.BoxGeometry(0.56, GATE_H, 0.72), this.mats.gold, -sx * 0.30, GATE_H / 2, 0.02)
+      put(leaf, new THREE.BoxGeometry(0.56, GATE_H, 0.72), this.mats.gold, -sx * (lw - 0.30), GATE_H / 2, 0.02)
+      put(leaf, new THREE.BoxGeometry(lw, 0.62, 0.72), this.mats.gold, cx, GATE_H - 0.31, 0.02)
+      put(leaf, new THREE.BoxGeometry(lw, 0.62, 0.72), this.mats.gold, cx, 0.34, 0.02)
+      // 中部金腰带
+      for (const yy of [GATE_H * 0.36, GATE_H * 0.64]) {
+        put(leaf, new THREE.BoxGeometry(lw - 1.0, 0.22, 0.66), this.mats.goldSoft, cx, yy, 0.03)
+      }
+      // 门心大圆章：金环托珍珠，上下各一颗小珠
+      const medalY = GATE_H * 0.52
+      const medR = Math.min(1.18, lw * 0.32)
+      put(leaf, new THREE.TorusGeometry(medR, 0.15, 8, 30), this.mats.gold, cx, medalY, 0.36)
+      const heart = put(leaf, new THREE.SphereGeometry(medR * 0.58, 18, 12), this.mats.pearl, cx, medalY, 0.34)
+      heart.scale.z = 0.55
+      put(leaf, new THREE.SphereGeometry(medR * 0.26, 12, 8), this.mats.windowWarm, cx, medalY + medR * 1.65, 0.34)
+      put(leaf, new THREE.SphereGeometry(medR * 0.26, 12, 8), this.mats.windowWarm, cx, medalY - medR * 1.65, 0.34)
+      // 中缝暖光条：贴在两扇门的内缘，关着时只透出一线光，内部完全不可见
+      put(leaf, new THREE.BoxGeometry(0.16, GATE_H * 0.84, 0.12), this.mats.windowWarm,
+        -sx * (lw - 0.02), GATE_H * 0.5, 0.42)
+      // 金色门钉
+      for (let r = 0; r < 5; r++) {
+        for (const col of [0.24, 0.76]) {
+          put(leaf, new THREE.SphereGeometry(0.085, 8, 6), this.mats.gold,
+            -sx * lw * col, GATE_H * (0.11 + r * 0.195), 0.31)
+        }
+      }
+      hinge.add(leaf)
+      // 会转动的门扇不能参与静态合并，否则开合旋转会被烘死
+      hinge.traverse(o => { if (o.isMesh) o.userData.dynamic = true })
+      g.add(hinge)
+      gateDoors.push({ hinge, sx })
+    }
+    this.gateDoors = gateDoors
+    // 门两侧的高脚金灯
+    for (const sx of [-1, 1]) {
+      const lx = sx * (gateHalf + 1.15)
+      put(g, new THREE.CylinderGeometry(0.52, 0.74, 0.55, 12), this.mats.gold, lx, FLOOR + 0.28, gateZ + 0.65)
+      put(g, new THREE.CylinderGeometry(0.22, 0.30, 3.1, 10), this.mats.goldSoft, lx, FLOOR + 1.9, gateZ + 0.65)
+      put(g, new THREE.SphereGeometry(0.58, 16, 12), this.mats.windowWarm, lx, FLOOR + 3.9, gateZ + 0.65)
+      put(g, new THREE.TorusGeometry(0.64, 0.10, 8, 22), this.mats.gold, lx, FLOOR + 3.9, gateZ + 0.65, Math.PI / 2, 0, 0)
+    }
+
     /* 墙面以浅金竖向壁柱和珍珠浮雕分节，外观保持实墙，入口成为唯一视线通道 */
     for (let i = 0; i < 16; i++) {
       const a = (i / 16) * Math.PI * 2
@@ -1135,8 +1221,15 @@ export class MermaidKingdom {
     put(g, new THREE.CylinderGeometry(R + 1.9, R + 0.9, 1.3, 44), this.mats.gold, 0, TOP + 0.55, 0)
     put(g, new THREE.CylinderGeometry(R + 0.8, R + 0.8, 1.0, 44), this.mats.pearlWarm, 0, TOP + 1.60, 0)
     put(g, new THREE.CylinderGeometry(R + 1.3, R + 0.8, 0.6, 44), this.mats.gold, 0, TOP + 2.35, 0)
+    /* 檐口一圈珍珠灯：入夜后整座宫殿最亮的一道轮廓 */
+    for (let i = 0; i < 24; i++) {
+      const a = (i / 24) * Math.PI * 2
+      put(g, new THREE.SphereGeometry(i % 2 ? 0.26 : 0.34, 10, 8),
+        i % 2 ? this.mats.pearl : this.mats.windowWarm,
+        Math.sin(a) * (R + 1.98), TOP + 1.02, Math.cos(a) * (R + 1.98))
+    }
 
-    /* ---- 主穹顶：16 条金肋 + 底部金环 ---- */
+    /* ---- 主穹顶：16 条金肋 + 底部金环 + 发光光环 ---- */
     const domeY = TOP + 2.7
     const domeR = R - 3.0
     const dome = new THREE.Mesh(
@@ -1145,6 +1238,7 @@ export class MermaidKingdom {
     dome.scale.y = 1.0
     g.add(dome)
     put(g, new THREE.TorusGeometry(domeR + 0.05, 0.26, 8, 60), this.mats.gold, 0, domeY, 0, Math.PI / 2, 0, 0)
+    put(g, new THREE.TorusGeometry(domeR + 0.92, 0.13, 8, 72), this.mats.window, 0, domeY - 0.55, 0, Math.PI / 2, 0, 0)
     for (let i = 0; i < 16; i++) {
       const rib = new THREE.Mesh(
         new THREE.TorusGeometry(domeR + 0.08, 0.20, 6, 40, Math.PI * 0.5), this.mats.gold)
@@ -1190,8 +1284,14 @@ export class MermaidKingdom {
     this.scene.add(g)
     mergeStaticGroup(g)
     this.palaceGroup = g
-    /* 囚室就摆在殿内正中央的地面上 */
+    /* 囚室在殿内正中央；正门触发点在宫殿正前方（+Z） */
     this.cageWorld = new THREE.Vector3(p.x, y + FLOOR * g.scale.x, p.z)
+    this.gateFloorY = y + FLOOR * g.scale.x
+    this.gateWorld = new THREE.Vector3(
+      p.x,
+      y + (FLOOR + GATE_H * 0.5) * g.scale.x,
+      p.z + gateZ * g.scale.x
+    )
   }
 
   // ---------------- 囚禁公主的房间与公主 ----------------
@@ -1206,7 +1306,8 @@ export class MermaidKingdom {
     const S = 0.6
     g.scale.setScalar(S)
 
-    /* 房间尺度：站在祭坛上，正面（+z）设钥匙门，其余墙体使用不透明珍珠石材 */
+    /* 房间尺度：站在祭坛上，正面（+z）留拱门让公主游出；真正的锁在宫殿外层正门。
+       内部小门已按需求移除，不再是交互目标。 */
     const R = 3.4
     const BASE_H = 1.1
     const WALL_H = 7.2
@@ -1279,40 +1380,13 @@ export class MermaidKingdom {
       g.add(sill)
     }
 
-    /* 双开金门：绕各自的铰链往外转 */
-    const doorW = 1.55
-    const doorH = 4.4
-    const doors = []
-    for (const sx of [-1, 1]) {
-      const hinge = new THREE.Group()
-      hinge.position.set(sx * doorW, y0, R)
-      const leaf = new THREE.Group()
-      const slab = new THREE.Mesh(new THREE.BoxGeometry(doorW, doorH, 0.16), this.mats.gold)
-      slab.position.set(-sx * doorW / 2, doorH / 2, 0)
-      leaf.add(slab)
-      // 门上的浮雕：三道横条 + 中央宝珠
-      for (let i = 0; i < 3; i++) {
-        const bar = new THREE.Mesh(new THREE.BoxGeometry(doorW * 0.78, 0.1, 0.06), this.mats.goldSoft)
-        bar.position.set(-sx * doorW / 2, doorH * (0.22 + i * 0.26), 0.1)
-        leaf.add(bar)
-      }
-      const gem = new THREE.Mesh(new THREE.SphereGeometry(0.3, 14, 10), this.mats.pearl)
-      gem.position.set(-sx * doorW / 2, doorH * 0.55, 0.16)
-      gem.scale.z = 0.6
-      leaf.add(gem)
-      hinge.add(leaf)
-      g.add(hinge)
-      doors.push({ hinge, sx })
-    }
-    this.roomDoors = doors
-    this.door = doors[0].hinge      // 兼容旧字段
-
-    /* 门楣：金色拱 + 一排小珠子 */
-    put(g, new THREE.TorusGeometry(1.62, 0.16, 8, 24, Math.PI), this.mats.gold, 0, y0 + doorH + 0.1, R)
+    /* 正面只保留金色拱框与珠饰；小门扇与小门锁已删除 */
+    const archH = 4.4
+    put(g, new THREE.TorusGeometry(1.62, 0.16, 8, 24, Math.PI), this.mats.gold, 0, y0 + archH + 0.1, R)
     for (let i = 0; i < 5; i++) {
       const a = Math.PI * (0.1 + 0.2 * i)
       put(g, new THREE.SphereGeometry(0.13, 10, 8), this.mats.pearl,
-        Math.cos(a) * 1.62, y0 + doorH + 0.1 + Math.sin(a) * 1.62, R)
+        Math.cos(a) * 1.62, y0 + archH + 0.1 + Math.sin(a) * 1.62, R)
     }
 
     /* 穹顶：珍珠壳体 + 八条金肋 + 金顶尖 + 明珠 */
@@ -1335,20 +1409,6 @@ export class MermaidKingdom {
     }
     put(g, new THREE.ConeGeometry(0.42, 1.5, 10), this.mats.gold, 0, roofY + 3.5, 0)
     put(g, new THREE.SphereGeometry(0.34, 14, 10), this.mats.window, 0, roofY + 4.4, 0)
-
-    /* 门内的一挂珠帘：门一开就垂在门口，是人鱼国特有的门饰 */
-    const curtain = new THREE.Group()
-    for (let i = 0; i < 13; i++) {
-      const x = -doorW + 0.22 + i * 0.236
-      for (let j = 0; j < 7; j++) {
-        const bead = new THREE.Mesh(new THREE.SphereGeometry(0.085, 8, 6), this.mats.pearl)
-        bead.position.set(x, y0 + doorH - 0.35 - j * 0.30, R - 0.12)
-        bead.scale.y = 0.85
-        curtain.add(bead)
-      }
-    }
-    g.add(curtain)
-    this.curtain = curtain
 
     /* 室内：暖光 + 一圈珠宝堆（她被困在这里，但仍是公主的待遇） */
     const lamp = new THREE.PointLight(0xffd9a0, 2.2, 8.5, 2)
@@ -1400,7 +1460,7 @@ export class MermaidKingdom {
       princess.root.add(spike)
     }
     princess.root.position.set(0, y0, 0)
-    princess.root.rotation.y = Math.PI * 0.85
+    princess.root.rotation.y = Math.PI
     g.add(princess.root)
     this.princess = princess
     this.princessHome = new THREE.Vector3(0, y0, 0)
@@ -1738,7 +1798,7 @@ export class MermaidKingdom {
   }
 
   buildGuide() {
-    // 拿到钥匙后出现的指引箭头：始终悬在玩家前方，指向公主的房间
+    // 拿到钥匙后出现的指引箭头：始终悬在玩家前方，指向宫殿外层正门
     const g = new THREE.Group()
     const mat = new THREE.MeshBasicMaterial({ color: 0x7fe9ff, transparent: true, opacity: 0.9 })
     const body = new THREE.Mesh(new THREE.ConeGeometry(0.42, 1.1, 4), mat)
@@ -1756,7 +1816,7 @@ export class MermaidKingdom {
       new THREE.CylinderGeometry(5, 12, 70, 20, 1, true),
       new THREE.MeshBasicMaterial({ color: 0x66ddff, transparent: true, opacity: 0.05, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending })
     )
-    beam.position.set(KINGDOM.palace.x, 0, KINGDOM.palace.z + 30 * 0.62)
+    beam.position.set(KINGDOM.palace.x, 0, (this.gateWorld?.z ?? KINGDOM.palace.z + 8) + 5)
     beam.visible = false
     this.beam = beam
     this.scene.add(beam)
@@ -1997,9 +2057,9 @@ export class MermaidKingdom {
     }
   }
 
-  /** 左键：推进对白 / 收下技能卡 */
+  /** 左键：推进对白 / 收下技能卡 / 跳过「敬请期待」字幕 */
   advance() {
-    if (this.phase === 'intro' || this.phase === 'quest' || this.phase === 'rescueDialogue' || this.phase === 'done') {
+    if (this.phase === 'intro' || this.phase === 'quest' || this.phase === 'rescueDialogue') {
       if (!this.dialogue.active) return
       this.dialogue.index++
       if (this.dialogue.index >= this.dialogue.lines.length) {
@@ -2007,6 +2067,10 @@ export class MermaidKingdom {
       } else {
         this.hooks.onDialogue?.({ ...this.dialogue })
       }
+      return
+    }
+    if (this.phase === 'outro') {
+      if (this.outroT > 0.35) this.outroT = OUTRO_TIME
       return
     }
     if (this.cardVisible) {
@@ -2033,14 +2097,33 @@ export class MermaidKingdom {
       this.phase = 'collect'
       this.hooks.onHint?.('WASD 游动 · Q 上浮 · E 下沉 · 按住空格连续拾取')
     } else if (this.dialogue.kind === 'rescue') {
+      // 收下公主的礼物：发放一次奖励，随后显示「敬请期待」字幕，再出现两个选择
       if (!this.rewardClaimed) {
         this.rewardClaimed = true
         this.hooks.onReward?.({ id: 'super-ten-thousand-year-pearl', name: '超级万年珍珠' })
       }
-      this.phase = 'done'
-      if (this.rewardPearl) this.rewardPearl.visible = true
-      this.hooks.onRescueDone?.()
+      if (this.rewardPearl) {
+        this.rewardPearl.visible = true
+        if (this.rescueSpot) {
+          const side = this.rescueSpot.x <= this.pos.x ? 1 : -1
+          this.rewardPearlAnchor = new THREE.Vector3(
+            this.rescueSpot.x + side * 1.2,
+            this.rescueSpot.y + 2.15,
+            this.rescueSpot.z + 0.15
+          )
+        }
+      }
+      this.phase = 'outro'
+      this.outroT = 0
+      this.hooks.onHint?.('')
     }
+  }
+
+  /** 选择「游戏结束」：弹出顺利通关卡片（界面层播放庆祝彩带） */
+  finishGame() {
+    if (this.phase !== 'choice') return
+    this.phase = 'victory'
+    this.hooks.onRescueDone?.()
   }
 
   /** 入水：人形换成美人鱼，开始水下活动 */
@@ -2086,8 +2169,43 @@ export class MermaidKingdom {
     }
   }
 
+  /** 把公主放到世界坐标（她挂在带 0.6 缩放的寝殿组里，需要换算回局部） */
+  setPrincessWorld(x, y, z) {
+    if (!this.princess) return
+    const s = this.cage?.scale.x || 1
+    const ox = this.cage?.position.x || 0
+    const oy = this.cage?.position.y || 0
+    const oz = this.cage?.position.z || 0
+    this.princess.root.position.set((x - ox) / s, (y - oy) / s, (z - oz) / s)
+  }
+
+  isRescueCinematic() {
+    return this.phase === 'rescue' || this.phase === 'rescueDialogue' ||
+      this.phase === 'outro' || this.phase === 'choice' || this.phase === 'victory'
+  }
+
+  /** 在宫殿正门前用钥匙开门：外层大门旋开，公主游出来停在玩家面前 */
   startRescue() {
-    if (this.rescueT >= 0) return
+    if (this.rescueT >= 0 || this.phase !== 'key') return
+    const gate = this.gateWorld || new THREE.Vector3(KINGDOM.palace.x, this.pos.y, KINGDOM.palace.z + 8)
+    // 人太贴近门洞时先往回带一点，给开门和公主出场留出空间
+    if (this.pos.z < gate.z + 4.6) this.pos.z = gate.z + 6.6
+    this.pos.x = clamp(this.pos.x, gate.x - 4.2, gate.x + 4.2)
+    this.pos.z = Math.min(this.pos.z, gate.z + 8.2)
+    this.vel.set(0, 0, 0)
+    this.keys.clear()
+    this.yaw = Math.PI
+    // 落点放在玩家前方偏一侧：在玩家面前，又不会被玩家自己的身体挡住视线
+    const side = this.pos.x >= gate.x ? 1 : -1
+    const floorY = this.gateFloorY ?? (gate.y - 1.5)
+    const spotZ = clamp(this.pos.z - 3.1, gate.z + 2.5, gate.z + 4.4)
+    const spotX = clamp(gate.x - side * 1.35, gate.x - 2.6, gate.x + 2.6)
+    const spotY = Math.max(this.pos.y + 0.12, floorY + 1.05)
+    this.rescueSpot = new THREE.Vector3(spotX, spotY, spotZ)
+    this.rescueGate = new THREE.Vector3(gate.x, Math.max(floorY + 1.05, spotY - 0.25), gate.z + 1.15)
+    this.rescueFrom = this.princess
+      ? this.princess.root.getWorldPosition(new THREE.Vector3())
+      : new THREE.Vector3(KINGDOM.palace.x, spotY, KINGDOM.palace.z)
     this.rescueT = 0
     this.phase = 'rescue'
     this.guide.visible = this.beam.visible = false
@@ -2341,7 +2459,9 @@ export class MermaidKingdom {
     }
 
     // ---- 正常游动：WASD 走水平四向，Q/E 单独一根升降轴 ----
-    const k = this.keys
+    // 救出公主的演出与结局选择期间锁住操作：人留在原地，镜头和朝向自动对准公主
+    const frozen = this.isRescueCinematic()
+    const k = frozen ? EMPTY_KEYS : this.keys
     // 水平方向只看镜头朝向，不含俯仰 —— 否则按 W 会跟着视角上下飘，
     // 和 Q/E 的升降抢控制权
     const fwd = new THREE.Vector3(-Math.sin(this.camYaw), 0, -Math.cos(this.camYaw))
@@ -2378,6 +2498,17 @@ export class MermaidKingdom {
       this.vel.multiplyScalar(Math.max(0, 1 - dt * 2.4))
     }
 
+    if (frozen && this.rescueSpot) {
+      const fx = this.rescueSpot.x - this.pos.x
+      const fz = this.rescueSpot.z - this.pos.z
+      if (Math.hypot(fx, fz) > 0.3) {
+        const want = Math.atan2(fx, fz)
+        const dyaw = Math.atan2(Math.sin(want - this.yaw), Math.cos(want - this.yaw))
+        this.yaw += dyaw * Math.min(1, dt * 4.5)
+      }
+      this.turn *= 0.9
+    }
+
     this.solids.move(this.pos, this.vel, dt)
 
     // 边界：不出城太远、不穿海底、不飞出水面
@@ -2399,16 +2530,16 @@ export class MermaidKingdom {
     P.rotation.y = this.yaw + Math.PI
     this.diver.update(dt, t, { moving, speed: this.vel.length(), turn: this.turn || 0 })
 
-    // 房间门口判定
-    const cw = this.cageWorld || { x: KINGDOM.cage.x, z: KINGDOM.cage.z }
-    const d = Math.hypot(this.pos.x - cw.x, this.pos.z - cw.z)
-    const dy = this.pos.y - (cw.y ?? this.pos.y)
+    // 宫殿正门外层大门的交互判定
+    const gw = this.gateWorld || this.cageWorld || { x: KINGDOM.palace.x, y: this.pos.y, z: KINGDOM.palace.z + 8 }
+    const d = Math.hypot(this.pos.x - gw.x, this.pos.z - gw.z)
+    const dy = this.pos.y - (gw.y ?? this.pos.y)
     const seekingDoor = this.hasKey && this.phase === 'key'
-    this.nearCage = seekingDoor && d < 7.5 && Math.abs(dy) <= 5
-    const hint = !seekingDoor ? '' : this.nearCage ? '按空格键用钥匙打开房门'
-      : d < 12 && dy > 5 ? '房门在下方，按 E 下潜'
-      : d < 12 && dy < -5 ? '房门在上方，按 Q 上浮'
-      : '沿指引游到宫殿房门前，按空格开门'
+    this.nearCage = seekingDoor && d < 8.2 && Math.abs(dy) <= 5.5
+    const hint = !seekingDoor ? '' : this.nearCage ? '按空格键用钥匙打开宫殿大门'
+      : d < 16 && dy > 5.5 ? '宫殿大门在下方，按 E 下潜'
+      : d < 16 && dy < -5.5 ? '宫殿大门在上方，按 Q 上浮'
+      : '沿指引游到宫殿正门前，按空格用钥匙开门'
     if (hint && hint !== this._cageHint) this.hooks.onHint?.(hint)
     this._cageHint = hint
   }
@@ -2420,6 +2551,18 @@ export class MermaidKingdom {
       cam.position.set(...this.debugCam.pos)
       cam.lookAt(...this.debugCam.look)
       return
+    }
+    // 救出公主后的演出与选择阶段：镜头缓缓绕到玩家身后，正对公主
+    if (this.isRescueCinematic() && this.rescueSpot && this.player?.visible) {
+      const dx = this.rescueSpot.x - this.pos.x
+      const dz = this.rescueSpot.z - this.pos.z
+      if (Math.hypot(dx, dz) > 0.4) {
+        // 略微过肩取景：让公主落在玩家身前一侧，而不是被玩家自己挡在画面正中
+        const lateral = clamp(dx * 0.23, -0.34, 0.34)
+        const want = Math.atan2(-dx, -dz) + lateral
+        const diff = Math.atan2(Math.sin(want - this.camYaw), Math.cos(want - this.camYaw))
+        this.camYaw += diff * Math.min(1, dt * 2.4)
+      }
     }
     const above = this.transformT === 0
     const target = (this.player.visible ? this.player : this.human).position.clone()
@@ -2537,7 +2680,15 @@ export class MermaidKingdom {
     this.sky.position.copy(this.camera.position)
 
     if (this.rewardPearl?.visible) {
-      this.rewardPearl.position.y = -22 + Math.sin(t * 1.4) * 0.22
+      if (this.rewardPearlAnchor) {
+        this.rewardPearl.position.set(
+          this.rewardPearlAnchor.x,
+          this.rewardPearlAnchor.y + Math.sin(t * 1.4) * 0.20,
+          this.rewardPearlAnchor.z
+        )
+      } else {
+        this.rewardPearl.position.y = -22 + Math.sin(t * 1.4) * 0.22
+      }
       this.rewardPearl.rotation.y = t * 0.35
     }
 
@@ -2582,25 +2733,53 @@ export class MermaidKingdom {
       this.fishMesh.instanceMatrix.needsUpdate = true
     }
 
-    // 救援期间由剧情单独驱动，避免同一帧更新两次。
-    if (this.princess && this.rescueT < 0 && !this.missionDone) {
-      this.princess.update(dt, t, { moving: false })
-      this.princess.root.position.y = this.princessHome.y + 0.22 + Math.sin(t * 1.1) * 0.18
-      this.princess.root.rotation.y = Math.PI * 0.85 + Math.sin(t * 0.6) * 0.16
-    }
+    // 公主：救出后一直留在玩家面前，保持尾摆与轻微浮沉，不消失
+    this.updatePrincess(dt, t)
 
     // 指引箭头
     this.guide.visible = this.hasKey && this.phase === 'key'
     if (this.guide.visible) {
-      const cw2 = this.cageWorld || { x: KINGDOM.cage.x, z: KINGDOM.cage.z }
-      const dir = new THREE.Vector3(cw2.x - this.pos.x, 0, cw2.z - this.pos.z)
+      const gw2 = this.gateWorld || this.cageWorld || { x: KINGDOM.palace.x, z: KINGDOM.palace.z + 8 }
+      const dir = new THREE.Vector3(gw2.x - this.pos.x, 0, gw2.z - this.pos.z)
       const d = dir.length()
       dir.normalize()
       const ahead = this.pos.clone().addScaledVector(dir, 3.2)
       ahead.y = this.pos.y + 1.6 + Math.sin(t * 2.2) * 0.18
       this.guide.position.copy(ahead)
       this.guide.rotation.y = Math.atan2(dir.x, dir.z)
-      this.guide.visible = d > 12
+      this.guide.visible = d > 10
+    }
+  }
+
+  /** 公主待机 / 救援后的演出站位（出场过程本身由 updateStory 驱动） */
+  updatePrincess(dt, t) {
+    const pr = this.princess
+    if (!pr) return
+    // 开门出场动画还没结束：交给 updateStory，避免一帧更新两次
+    if (this.rescueT >= 0 && !this.missionDone) return
+
+    const afterRescue = this.phase === 'rescueDialogue' || this.phase === 'outro' ||
+      this.phase === 'choice' || this.phase === 'victory'
+    if (afterRescue && this.rescueSpot) {
+      pr.root.visible = true
+      const bob = Math.sin(t * 1.55) * 0.075
+      this.setPrincessWorld(this.rescueSpot.x, this.rescueSpot.y + bob, this.rescueSpot.z)
+      const dx = this.pos.x - this.rescueSpot.x
+      const dz = this.pos.z - this.rescueSpot.z
+      if (Math.hypot(dx, dz) > 0.2) {
+        const want = Math.atan2(dx, dz) + Math.PI
+        const diff = Math.atan2(Math.sin(want - pr.root.rotation.y), Math.cos(want - pr.root.rotation.y))
+        pr.root.rotation.y += diff * Math.min(1, dt * 4.5)
+      }
+      pr.update(dt, t, { moving: false })
+      return
+    }
+
+    if (!this.missionDone) {
+      // 还在寝殿里：小幅浮沉待机（局部坐标，房间组已缩放）
+      pr.update(dt, t, { moving: false })
+      pr.root.position.y = this.princessHome.y + 0.22 + Math.sin(t * 1.1) * 0.18
+      pr.root.rotation.y = Math.PI + Math.sin(t * 0.6) * 0.16
     }
   }
 
@@ -2614,59 +2793,84 @@ export class MermaidKingdom {
     }
     if (this.phase === 'dive' && this.transformT >= 1) {
       if (this.hasKey) {
-        this.phase = this.missionDone ? 'done' : 'key'
-        this.beam.visible = !this.missionDone
-        this.hooks.onHint?.(this.missionDone ? '' : '沿指引游到宫殿房门前，按空格开门')
+        if (this.missionDone) {
+          this.phase = this.rewardClaimed ? 'choice' : 'rescueDialogue'
+          this.beam.visible = false
+          if (!this.rewardClaimed && !this.dialogue.active) {
+            this.startDialogue(['多亏有你，谢谢你救了我。', '这是送你的神秘礼物。'], 'rescue')
+          }
+        } else {
+          this.phase = 'key'
+          this.beam.visible = true
+          this.hooks.onHint?.('沿指引游到宫殿正门前，按空格用钥匙开门')
+        }
         return
       }
       this.diveTimer += dt
       if (this.diveTimer > KINGDOM.diveLine) {
         this.phase = 'quest'
         this.startDialogue(
-          ['人鱼王国的公主被掳走了，现在被关在海底宫殿旁的一间屋子里。',
+          ['人鱼王国的公主被掳走了，现在被困在海底宫殿最中间的寝殿里。',
             '希望你能帮忙救出她。',
             '拾取人鱼王国的贝壳、珍珠以及钻石等珠宝，会自动兑换为钥匙碎片。',
-            '游近珠宝，按住空格就能连续拾取。凑齐碎片就能换到打开房门的钥匙。'],
+            '游近珠宝，按住空格就能连续拾取。凑齐碎片就能换到打开宫殿大门的钥匙。'],
           'quest'
         )
       }
     }
 
-    // 救出动画
+    // 用钥匙打开外层的宫殿大门 → 公主游出来，停在玩家面前
     if (this.rescueT >= 0 && !this.missionDone) {
       this.rescueT += dt
-      const k = clamp(this.rescueT / 2.2, 0, 1)
-      // 两扇金门向外旋开
-      if (this.roomDoors) {
-        for (const d of this.roomDoors) d.hinge.rotation.y = d.sx * k * 1.45
+      const k = clamp(this.rescueT / RESCUE_TIME, 0, 1)
+      // 两扇外层大门先向外旋开
+      const openK = smoothstep(0, 0.46, k)
+      for (const d of this.gateDoors || []) d.hinge.rotation.y = d.sx * openK * 1.5
+
+      if (this.princess && this.rescueSpot) {
+        const from = this.rescueFrom || this.rescueSpot
+        const gate = this.rescueGate || this.rescueSpot
+        const t1 = smoothstep(0.12, 0.60, k)
+        const t2 = smoothstep(0.50, 1.0, k)
+        const pos = from.clone().lerp(gate, t1).lerp(this.rescueSpot, t2)
+        pos.y += Math.sin(Math.PI * k) * 0.42
+        this.setPrincessWorld(pos.x, pos.y, pos.z)
+
+        // 朝向：游动时朝前方，最后 15% 转向玩家
+        const ka = Math.min(1, k + 0.025)
+        const t1n = smoothstep(0.12, 0.60, ka)
+        const t2n = smoothstep(0.50, 1.0, ka)
+        const nxt = from.clone().lerp(gate, t1n).lerp(this.rescueSpot, t2n)
+        let tx = nxt.x - pos.x
+        let tz = nxt.z - pos.z
+        if (k > 0.86 || Math.hypot(tx, tz) < 1e-3) {
+          tx = this.pos.x - this.rescueSpot.x
+          tz = this.pos.z - this.rescueSpot.z
+        }
+        const want = Math.atan2(tx, tz) + Math.PI
+        const diff = Math.atan2(Math.sin(want - this.princess.root.rotation.y), Math.cos(want - this.princess.root.rotation.y))
+        this.princess.root.rotation.y += diff * Math.min(1, dt * 7)
+        this.princess.update(dt, this.t, { moving: k > 0.03 && k < 0.97 })
       }
-      // 珠帘跟着往两边收，像被门带起来的风掀开
-      if (this.curtain) {
-        this.curtain.scale.x = 1 - k * 0.55
-        this.curtain.position.y = k * 0.5
-      }
-      // 公主从屋里游出来，绕玩家一小圈
-      if (this.princess) {
-        const a = k * Math.PI * 1.2
-        const home = this.princessHome || { x: 0, y: 1.1, z: 0 }
-        // 半径按世界尺度给，再除回房间组的缩放
-        const S = this.cage.scale.x
-        const r = 4.6 * smoothstep(0, 1, k) / S
-        this.princess.root.position.set(
-          home.x + Math.sin(a) * r,
-          home.y + (k * 3.2) / S,
-          home.z + Math.cos(a) * r
-        )
-        this.princess.root.rotation.y = a + Math.PI
-        this.princess.update(dt, this.t, { moving: true })
-      }
+
       if (k >= 1 && !this.missionDone) {
         this.missionDone = true
         this.phase = 'rescueDialogue'
+        this.setPrincessWorld(this.rescueSpot.x, this.rescueSpot.y, this.rescueSpot.z)
+        this.princess.root.rotation.y =
+          Math.atan2(this.pos.x - this.rescueSpot.x, this.pos.z - this.rescueSpot.z) + Math.PI
+        // 公主一句一句地说，每句都需要点击推进
         this.startDialogue([
-          '谢谢你救了我，你已经完成了神秘任务，这是送你的礼物，并送给玩家一个人鱼王国的宝藏：超级万年珍珠。',
-          '这颗神秘万年珍珠将会带你去往更加神秘的海域。',
+          '多亏有你，谢谢你救了我。',
+          '这是送你的神秘礼物。',
         ], 'rescue')
+      }
+    } else if (this.phase === 'outro') {
+      // 「游戏还在探索中……，请敬请期待。」字幕展示完毕 → 出现两个选择
+      this.outroT += dt
+      if (this.outroT >= OUTRO_TIME) {
+        this.outroT = OUTRO_TIME
+        this.phase = 'choice'
       }
     }
   }
@@ -2689,6 +2893,7 @@ export class MermaidKingdom {
    * 不清钥匙碎片 / 钥匙 / 已救出状态 / 已拾取的珠宝（开发用 F9 来回切换靠这个保进度）。
    */
   reset(keepProgress = false) {
+    const rescued = keepProgress && this.missionDone
     this.phase = 'intro'
     if (this.rewardPearl) this.rewardPearl.visible = false
     if (!keepProgress) {
@@ -2698,11 +2903,12 @@ export class MermaidKingdom {
       this.rewardClaimed = false
     }
     this.rescueT = -1
+    this.outroT = 0
     this.cardVisible = false
     this.diveTimer = 0
     this.transformT = 0
     this.nearCage = false
-    this._cageHint = false
+    this._cageHint = ''
     this.dialogue = { active: false, lines: [], index: 0, kind: '' }
     this.keys.clear()
     this.pos.set(KINGDOM.island.x, ISLAND_TOP, KINGDOM.island.z)
@@ -2724,22 +2930,26 @@ export class MermaidKingdom {
       this.player.scale.setScalar(1)
       this.player.position.set(this.pos.x, this.pos.y - P_Y_OFF, this.pos.z)
     }
-    // 中途离开救援时回到可开门状态，完成后保留打开的门。
-    if (!this.missionDone) {
-      // 房门 / 公主 / 指引复位
-      for (const d of this.roomDoors || []) d.hinge.rotation.y = 0
-      if (this.curtain) {
-        this.curtain.scale.x = 1
-        this.curtain.position.y = 0
-      }
+    // 未救出：外层大门关回去、公主回到寝殿、指引与礼物隐藏；
+    // 已救出且保留进度：大门保持打开，公主留在门外原位（不消失）。
+    if (!rescued) {
+      this.rescueSpot = null
+      this.rescueGate = null
+      this.rescueFrom = null
+      this.rewardPearlAnchor = null
+      for (const d of this.gateDoors || []) d.hinge.rotation.y = 0
       if (this.princess) {
+        this.princess.root.visible = true
         this.princess.root.position.copy(this.princessHome)
-        this.princess.root.rotation.y = Math.PI * 0.85
+        this.princess.root.rotation.y = Math.PI
       }
       if (this.guide) this.guide.visible = false
       if (this.beam) this.beam.visible = false
       if (this.rewardPearl) this.rewardPearl.visible = false
-
+    } else {
+      for (const d of this.gateDoors || []) d.hinge.rotation.y = d.sx * 1.5
+      if (this.princess) this.princess.root.visible = true
+      if (this.rewardPearl && this.rewardClaimed) this.rewardPearl.visible = true
     }
     if (!keepProgress) {
       // 珠宝全部复原

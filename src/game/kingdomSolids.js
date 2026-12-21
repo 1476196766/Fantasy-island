@@ -5,7 +5,9 @@ import { MeshBVH } from 'three-mesh-bvh'
 // adding the playable character and non-solid guidance/particles. Doors move separately.
 export class KingdomSolids {
   constructor(k) {
-    const ignored=new Set([k.sea,k.sky,k.rays,k.footShadow,k.curtain,k.princess.root,...k.roomDoors.map(d=>d.hinge)])
+    // 宫殿外层大门会随剧情转动，单独做动态碰撞盒；其余场景烘成静态 BVH
+    const doors = k.gateDoors || []
+    const ignored=new Set([k.sea,k.sky,k.rays,k.footShadow,k.curtain,k.princess.root,...doors.map(d=>d.hinge)])
     const parts=[], m=new Matrix4()
     let n=0
     k.scene.updateMatrixWorld(true)
@@ -31,7 +33,7 @@ export class KingdomSolids {
     }
     const geometry=new BufferGeometry().setAttribute('position',new BufferAttribute(vertices,3))
     this.tree=new MeshBVH(geometry,{maxLeafSize:12})
-    this.doors=k.roomDoors.map(({hinge})=>({hinge,box:new Box3()}))
+    this.doors=doors.map(({hinge})=>({hinge,box:new Box3()}))
     this.ray=new Ray();this.bounds=new Box3();this.axis=new Line3()
     this.a=new Vector3();this.b=new Vector3();this.normal=new Vector3()
     this.refresh(k)
