@@ -123,6 +123,10 @@ function onRescueStart() {
 function onRescueDone() {
   realmMissionDone.value = true
 }
+function onRealmReward(reward) {
+  if (!reward || reward.id !== 'super-ten-thousand-year-pearl') return
+  showToast(`获得人鱼王国宝藏：${reward.name}`, 'success')
+}
 function onRealmPhase(p) {
   realmPhase.value = p
 }
@@ -1423,6 +1427,7 @@ onMounted(() => {
       onJewelFragments,
       onKeyReady,
       onRescueStart,
+      onRealmReward,
       onRescueDone,
       onRealmPhase,
       onRealmExitKeepProgress,

@@ -149,9 +149,12 @@ const pearls = [8, 22, 38, 50, 62, 78, 92]
     <transition name="fade">
       <div v-if="missionDone" class="done-wrap">
         <div class="done-card">
-          <div class="done-crest">🧜‍♀️</div>
-          <h2>公主获救</h2>
-          <p>你打开了那间屋子的门，人鱼王国重归安宁。<br />深海的珠宝，从此都记得你的名字。</p>
+          <div class="done-crest">✦</div>
+          <div class="reward-pearl" aria-hidden="true"><span></span></div>
+          <h2>人鱼王国的宝藏</h2>
+          <h3>超级万年珍珠</h3>
+          <p>你已完成神秘任务，获得人鱼王国的珍宝。<br />这颗珍珠将带你前往更加神秘的海域。</p>
+          <div class="explore-next">游戏还在探索中……，请敬请期待。</div>
           <button class="done-btn" @click="emit('leave')">返回海面</button>
         </div>
       </div>
@@ -490,9 +493,13 @@ const pearls = [8, 22, 38, 50, 62, 78, 92]
   box-shadow: 0 0 60px rgba(90, 200, 255, 0.35);
   color: #eafaff;
 }
-.done-crest { font-size: 42px; }
-.done-card h2 { margin: 8px 0 10px; font-size: 26px; letter-spacing: 4px; }
-.done-card p { margin: 0 0 22px; font-size: 14px; line-height: 1.9; color: #b9d9e8; }
+.done-crest { font-size: 34px; color: #ffe9a2; text-shadow: 0 0 22px rgba(255, 225, 145, 0.9); }
+.reward-pearl { width: 82px; height: 82px; margin: 4px auto 10px; display: grid; place-items: center; border-radius: 50%; background: radial-gradient(circle at 34% 27%, #fff 0 8%, #e8ffff 19%, #9de9f4 43%, #6379c4 68%, #26356c 100%); box-shadow: 0 0 28px rgba(145, 231, 255, 0.75), inset -9px -10px 18px rgba(29, 34, 88, 0.48); }
+.reward-pearl span { width: 22px; height: 22px; border-radius: 50%; background: rgba(255,255,255,.9); filter: blur(7px); }
+.done-card h2 { margin: 4px 0 3px; font-size: 23px; letter-spacing: 3px; }
+.done-card h3 { margin: 0 0 12px; color: #ffe39b; font-size: 20px; letter-spacing: 2px; text-shadow: 0 0 16px rgba(255, 211, 120, .5); }
+.done-card p { margin: 0 0 14px; font-size: 14px; line-height: 1.9; color: #b9d9e8; }
+.explore-next { margin: 0 auto 20px; color: #f2e7c2; font-size: 16px; line-height: 1.75; letter-spacing: 1px; }
 .done-btn {
   pointer-events: auto;
   cursor: pointer;

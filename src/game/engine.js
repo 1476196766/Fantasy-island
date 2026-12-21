@@ -2289,6 +2289,7 @@ export class FishingGame {
         onFragments: (n, tt) => this.hooks.onJewelFragments?.(n, tt),
         onKeyReady: () => this.hooks.onKeyReady?.(),
         onRescueStart: () => this.hooks.onRescueStart?.(),
+        onReward: (reward) => this.hooks.onRealmReward?.(reward),
         onRescueDone: () => this.hooks.onRescueDone?.(),
         onDive: () => this.hooks.onDive?.(),
         onPhase: (p) => this.hooks.onRealmPhase?.(p),

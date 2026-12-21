@@ -184,7 +184,12 @@ export class MermaidKingdom {
     this.nearCage = false
     this.rescueT = -1
     this.missionDone = false
+    this.rewardClaimed = false
     this.cardVisible = false
+    this.nightCycle = 0.12
+    this.nightBlend = 0
+    this.nightSkyStars = null
+    this.nightTint = new THREE.Color(0x07132d)
 
     // ---- 联机好友化身（互助模式一起进王国时显示对方） ----
     this.remoteAvatar = null
@@ -306,13 +311,14 @@ export class MermaidKingdom {
       uniforms: {
         uTop: { value: new THREE.Color('#1e86c8') },
         uHorizon: { value: new THREE.Color('#cdf0f7') },
+        uNight: { value: 0 },
       },
       vertexShader: /* glsl */ `
         varying vec3 vDir;
         void main(){ vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }
       `,
       fragmentShader: /* glsl */ `
-        uniform vec3 uTop; uniform vec3 uHorizon;
+        uniform vec3 uTop; uniform vec3 uHorizon; uniform float uNight;
         varying vec3 vDir;
         void main(){
           vec3 d = normalize(vDir);
@@ -321,7 +327,11 @@ export class MermaidKingdom {
           col = mix(col, uHorizon * 1.04, pow(1.0 - h, 14.0) * 0.9);
           // 太阳
           float sun = pow(max(dot(d, normalize(vec3(0.35, 0.55, 0.6))), 0.0), 320.0);
-          col += vec3(1.0, 0.96, 0.86) * sun * 2.2;
+          col += vec3(1.0, 0.96, 0.86) * sun * 2.2 * (1.0 - uNight);
+          vec3 nightCol = mix(vec3(0.008, 0.025, 0.10), vec3(0.025, 0.11, 0.25), pow(h, 0.7));
+          float stars = step(0.9975, fract(sin(dot(floor(d.xz * 850.0), vec2(127.1, 311.7))) * 43758.5453));
+          nightCol += vec3(0.55, 0.78, 1.0) * stars * smoothstep(0.12, 0.48, h);
+          col = mix(col, nightCol, uNight);
           gl_FragColor = vec4(col, 1.0);
         }
       `,
@@ -329,6 +339,22 @@ export class MermaidKingdom {
     this.sky = new THREE.Mesh(geo, mat)
     this.sky.frustumCulled = false
     this.scene.add(this.sky)
+    const starPos = new Float32Array(1200 * 3)
+    for (let i = 0; i < 1200; i++) {
+      const az = rand(0, Math.PI * 2)
+      const el = rand(0.08, Math.PI * 0.5)
+      const r = 660
+      starPos[i * 3] = Math.cos(az) * Math.cos(el) * r
+      starPos[i * 3 + 1] = Math.sin(el) * r
+      starPos[i * 3 + 2] = Math.sin(az) * Math.cos(el) * r
+    }
+    const starGeo = new THREE.BufferGeometry()
+    starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3))
+    this.nightStarsMat = new THREE.PointsMaterial({ color: 0xc8e7ff, size: 1.8, transparent: true, opacity: 0, depthWrite: false, sizeAttenuation: false })
+    this.nightSkyStars = new THREE.Points(starGeo, this.nightStarsMat)
+    this.nightSkyStars.frustumCulled = false
+    this.nightSkyStars.renderOrder = 3
+    this.scene.add(this.nightSkyStars)
   }
 
   buildSeaSurface() {
@@ -1043,55 +1069,40 @@ export class MermaidKingdom {
       put(g, new THREE.BoxGeometry(w, 0.08, 0.20), this.mats.gold, 0, top - 0.02, z - 0.62)
     }
 
-    /* ---- 下层拱廊：墙分成八段，中间留出八道门洞，从外面能看见殿内 ---- */
-    const gap = 0.34
-    const segLen = Math.PI / 4 - gap
-    const wallMat = new THREE.MeshStandardMaterial({
-      color: 0xfff2dc, roughness: 0.30, metalness: 0.16,
-      emissive: 0x2a1d10, emissiveIntensity: 0.4, side: THREE.DoubleSide,
-    })
-    patchKingdomMaterial(wallMat, 'pearl')
-    for (let i = 0; i < 8; i++) {
-      const a0 = (i + 0.5) * Math.PI / 4 - segLen / 2
-      const seg = new THREE.Mesh(
-        new THREE.CylinderGeometry(R, R, H_LOW, 10, 1, true, a0, segLen), wallMat)
-      seg.position.y = FLOOR + H_LOW / 2
-      g.add(seg)
+    /* ---- 封闭下层宫墙：只留正面主入口，其余外墙连续不透视 ---- */
+    const entranceCenter = Math.PI / 2
+    const entranceHalf = 0.34
+    const wallStart = entranceCenter - entranceHalf
+    const wallSpan = Math.PI * 2 - entranceHalf * 2
+    const wallMat = patchKingdomMaterial(new THREE.MeshStandardMaterial({
+      color: 0xfff2dc, roughness: 0.26, metalness: 0.20,
+      emissive: 0x2a1d10, emissiveIntensity: 0.35, side: THREE.DoubleSide,
+    }), 'pearl')
+    const shell = new THREE.Mesh(
+      new THREE.CylinderGeometry(R, R, H_LOW, 48, 1, true, wallStart, wallSpan), wallMat)
+    shell.position.y = FLOOR + H_LOW / 2
+    g.add(shell)
+    const jambMat = this.mats.gold
+    for (const side of [-1, 1]) {
+      const a = entranceCenter + side * entranceHalf
+      put(g, new THREE.BoxGeometry(0.85, H_LOW + 0.5, 0.85), jambMat,
+        Math.sin(a) * R, FLOOR + H_LOW / 2, Math.cos(a) * R, 0, a, 0)
+      const accent = put(g, new THREE.BoxGeometry(0.20, H_LOW - 0.5, 0.22), this.mats.pearl,
+        Math.sin(a) * (R + 0.47), FLOOR + H_LOW / 2, Math.cos(a) * (R + 0.47), 0, a, 0)
+      accent.userData.dynamic = false
     }
-    /* 内壁用暗一档的暖石：半球光不受墙体遮挡，只能靠材质把「室内」压下来 */
-    const innerWallMat = patchKingdomMaterial(new THREE.MeshStandardMaterial({
-      color: 0xc2b39a, roughness: 0.58, metalness: 0.10, emissive: 0x14100a, emissiveIntensity: 0.15,
-      side: THREE.DoubleSide,
-    }), 'stone')
-
-    /* 内壁：再叠一层略小的墙鼓，门洞处就有了真实厚度 */
-    for (let i = 0; i < 8; i++) {
-      const a0 = (i + 0.5) * Math.PI / 4 - segLen / 2
-      const inner = new THREE.Mesh(
-        new THREE.CylinderGeometry(R - 0.55, R - 0.55, H_LOW, 8, 1, true, a0, segLen), innerWallMat)
-      inner.position.y = FLOOR + H_LOW / 2
-      g.add(inner)
-      // 门洞侧壁：把内外两层之间补上，不然能看穿墙
-      for (const sgn of [-1, 1]) {
-        const aa = a0 + (sgn < 0 ? 0 : segLen)
-        const jamb = new THREE.Mesh(new THREE.BoxGeometry(0.55, H_LOW, 0.9), innerWallMat)
-        jamb.position.set(Math.sin(aa) * (R - 0.28), FLOOR + H_LOW / 2, Math.cos(aa) * (R - 0.28))
-        jamb.rotation.y = aa
-        g.add(jamb)
-      }
-    }
-
-    /* 门洞的金框：两根立柱 + 一道门楣 */
-    for (let i = 0; i < 8; i++) {
-      const a = i * Math.PI / 4
-      const half = gap / 2
-      for (const sgn of [-1, 1]) {
-        const aa = a + sgn * half
-        put(g, new THREE.BoxGeometry(0.50, H_LOW + 0.3, 0.50), this.mats.gold,
-          Math.sin(aa) * (R + 0.10), FLOOR + H_LOW / 2, Math.cos(aa) * (R + 0.10), 0, aa, 0)
-      }
-      put(g, new THREE.BoxGeometry(2 * R * Math.sin(half) + 0.9, 0.70, 0.55), this.mats.gold,
-        Math.sin(a) * (R + 0.10), FLOOR + H_LOW + 0.15, Math.cos(a) * (R + 0.10), 0, a, 0)
+    put(g, new THREE.BoxGeometry(2 * R * Math.sin(entranceHalf) + 1.2, 0.82, 0.8), this.mats.gold,
+      0, FLOOR + H_LOW + 0.18, R * Math.cos(entranceHalf), 0, 0, 0)
+    /* 墙面以浅金竖向壁柱和珍珠浮雕分节，外观保持实墙，入口成为唯一视线通道 */
+    for (let i = 0; i < 16; i++) {
+      const a = (i / 16) * Math.PI * 2
+      const relative = Math.atan2(Math.sin(a - entranceCenter), Math.cos(a - entranceCenter))
+      if (Math.abs(relative) < entranceHalf + 0.18) continue
+      const x = Math.sin(a) * (R + 0.12), z = Math.cos(a) * (R + 0.12)
+      put(g, new THREE.BoxGeometry(0.24, H_LOW * 0.82, 0.28), this.mats.goldSoft,
+        x, FLOOR + H_LOW * 0.5, z, 0, a, 0)
+      put(g, new THREE.SphereGeometry(0.42, 10, 8), this.mats.windowWarm,
+        Math.sin(a) * (R + 0.2), FLOOR + H_LOW * 0.65, Math.cos(a) * (R + 0.2), 0, a, 0)
     }
 
     /* ---- 上层：实心墙鼓 + 16 根壁柱 + 8 扇高窗 ---- */
@@ -1195,8 +1206,7 @@ export class MermaidKingdom {
     const S = 0.6
     g.scale.setScalar(S)
 
-    /* 房间尺度：站在祭坛上，正面（+z）开门，其余三面用半透的珍珠玻璃围起来，
-       既像“屋子”，又能让人从外面看见里面的人鱼公主 */
+    /* 房间尺度：站在祭坛上，正面（+z）设钥匙门，其余墙体使用不透明珍珠石材 */
     const R = 3.4
     const BASE_H = 1.1
     const WALL_H = 7.2
@@ -1226,13 +1236,10 @@ export class MermaidKingdom {
       put(g, new THREE.TorusGeometry(0.47, 0.06, 6, 16), this.mats.gold, cx, y0 + WALL_H * 0.42, cz)
     }
 
-    /* 后侧五面墙：半透珍珠玻璃 + 拱形窗 + 金色窗框
-       （0 号面留给门，其余从 1 到 6 号面围起来，7 号面在门另一侧） */
-    const panelMat = new THREE.MeshStandardMaterial({
-      color: 0xdff3f8, roughness: 0.16, metalness: 0.28,
-      transparent: true, opacity: 0.30, side: THREE.DoubleSide, depthWrite: false,
-    })
-    patchKingdomMaterial(panelMat, 'glass')
+    /* 后侧实墙与拱形窗：使用不透明珍珠石材，窗面为发光玻璃但不透视室内 */
+    const panelMat = patchKingdomMaterial(new THREE.MeshStandardMaterial({
+      color: 0xdff3f8, roughness: 0.34, metalness: 0.20, side: THREE.DoubleSide,
+    }), 'pearl')
     const wallAngles = [0, 2, 3, 4, 5, 6, 7] // 1 对应 +Z 的双扇门
     for (const idx of wallAngles) {
       const a0 = (idx / 8) * Math.PI * 2 + Math.PI / 8
@@ -1247,7 +1254,7 @@ export class MermaidKingdom {
       panel.position.y = y0 + WALL_H / 2
       panel.rotation.y = -am + Math.PI / 2
       g.add(panel)
-      // 拱形发光窗：贴在墙板中段，让房间从外面看是有“人气”的
+      // 拱形不透明发光窗面：保留宫殿装饰感，同时遮住室内
       const win = new THREE.Mesh(
         new THREE.CircleGeometry(0.92, 20, 0, Math.PI),
         this.mats.windowWarm
@@ -1753,6 +1760,17 @@ export class MermaidKingdom {
     beam.visible = false
     this.beam = beam
     this.scene.add(beam)
+    const crown = new THREE.Group()
+    const pearl = new THREE.Mesh(new THREE.SphereGeometry(0.75, 20, 14), this.mats.window)
+    pearl.position.y = 0.8
+    crown.add(pearl)
+    const halo = new THREE.Mesh(new THREE.TorusGeometry(1.2, 0.07, 8, 48), this.mats.gold)
+    halo.rotation.x = Math.PI / 2
+    crown.add(halo)
+    crown.position.set(KINGDOM.palace.x, -22, KINGDOM.palace.z)
+    crown.visible = false
+    this.rewardPearl = crown
+    this.scene.add(crown)
   }
 
   attachHero(hero) {
@@ -1981,7 +1999,7 @@ export class MermaidKingdom {
 
   /** 左键：推进对白 / 收下技能卡 */
   advance() {
-    if (this.phase === 'intro' || this.phase === 'quest') {
+    if (this.phase === 'intro' || this.phase === 'quest' || this.phase === 'rescueDialogue' || this.phase === 'done') {
       if (!this.dialogue.active) return
       this.dialogue.index++
       if (this.dialogue.index >= this.dialogue.lines.length) {
@@ -2014,6 +2032,14 @@ export class MermaidKingdom {
     } else if (this.dialogue.kind === 'quest') {
       this.phase = 'collect'
       this.hooks.onHint?.('WASD 游动 · Q 上浮 · E 下沉 · 按住空格连续拾取')
+    } else if (this.dialogue.kind === 'rescue') {
+      if (!this.rewardClaimed) {
+        this.rewardClaimed = true
+        this.hooks.onReward?.({ id: 'super-ten-thousand-year-pearl', name: '超级万年珍珠' })
+      }
+      this.phase = 'done'
+      if (this.rewardPearl) this.rewardPearl.visible = true
+      this.hooks.onRescueDone?.()
     }
   }
 
@@ -2189,6 +2215,7 @@ export class MermaidKingdom {
     this.updatePlayer(dt, t)
     this.updateRemoteAvatar(dt)
     this.updateCamera(dt)
+    this.nightCycle = (this.nightCycle + dt / 150) % 1
     this.updateCameraFog(dt)
     this.updateJewels(dt, t)
     this.updateAmbient(dt, t)
@@ -2209,10 +2236,16 @@ export class MermaidKingdom {
     const fogCol = this.scene.fog.color.copy(sky).lerp(lagoon, under).lerp(abyss, depth)
     this.scene.fog.density = 0.003 + under * 0.0032 + depth * 0.0026
     const { hemi, sun, warm } = this.waterLights
-    hemi.intensity = 1.15 + under * 0.13 - depth * 0.12
-    sun.intensity = 2 - under * 0.21 - depth * 0.45
-    warm.intensity = 1.1 - under * 0.34 - depth * 0.32
-    this.scene.background.copy(fogCol)
+    const nightTarget = 0.5 + 0.5 * Math.cos(this.nightCycle * Math.PI * 2)
+    this.nightBlend += (nightTarget - this.nightBlend) * Math.min(1, dt * 0.7)
+    const night = this.nightBlend
+    hemi.intensity = (1.15 + under * 0.13 - depth * 0.12) * (1 - night * 0.55)
+    sun.intensity = (2 - under * 0.21 - depth * 0.45) * (1 - night * 0.88)
+    warm.intensity = (1.1 - under * 0.34 - depth * 0.32) * (1 - night * 0.24)
+    if (this.sky?.material?.uniforms?.uNight) this.sky.material.uniforms.uNight.value = night
+    if (this.nightStarsMat) this.nightStarsMat.opacity = night * 0.9
+    if (this.nightSkyStars) this.nightSkyStars.visible = this.camera.position.y > -1.5 && night > 0.03
+    this.scene.background.copy(fogCol).lerp(this.nightTint, night * (1 - under * 0.75))
     this.sea.visible = true
     // 光柱 / 气泡只在水下有意义
     this.rays.visible = under > 0.35
@@ -2503,6 +2536,11 @@ export class MermaidKingdom {
     if (this.bubblesMat) this.bubblesMat.uniforms.uTime.value = t
     this.sky.position.copy(this.camera.position)
 
+    if (this.rewardPearl?.visible) {
+      this.rewardPearl.position.y = -22 + Math.sin(t * 1.4) * 0.22
+      this.rewardPearl.rotation.y = t * 0.35
+    }
+
     // 宫殿顶上的明珠：缓慢一起一伏，远远就能认出来
     if (this.crownOrb) {
       const s1 = 1 + Math.sin(t * 1.1) * 0.06
@@ -2624,8 +2662,11 @@ export class MermaidKingdom {
       }
       if (k >= 1 && !this.missionDone) {
         this.missionDone = true
-        this.phase = 'done'
-        this.hooks.onRescueDone?.()
+        this.phase = 'rescueDialogue'
+        this.startDialogue([
+          '谢谢你救了我，你已经完成了神秘任务，这是送你的礼物，并送给玩家一个人鱼王国的宝藏：超级万年珍珠。',
+          '这颗神秘万年珍珠将会带你去往更加神秘的海域。',
+        ], 'rescue')
       }
     }
   }
@@ -2649,10 +2690,12 @@ export class MermaidKingdom {
    */
   reset(keepProgress = false) {
     this.phase = 'intro'
+    if (this.rewardPearl) this.rewardPearl.visible = false
     if (!keepProgress) {
       this.fragments = 0
       this.hasKey = false
       this.missionDone = false
+      this.rewardClaimed = false
     }
     this.rescueT = -1
     this.cardVisible = false
@@ -2695,6 +2738,7 @@ export class MermaidKingdom {
       }
       if (this.guide) this.guide.visible = false
       if (this.beam) this.beam.visible = false
+      if (this.rewardPearl) this.rewardPearl.visible = false
 
     }
     if (!keepProgress) {
