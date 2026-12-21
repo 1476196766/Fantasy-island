@@ -23,9 +23,9 @@ const props = defineProps({
   missionDone: { type: Boolean, default: false },
   phase: { type: String, default: '' },
 })
-const emit = defineEmits(['leave', 'finish', 'replay'])
+const emit = defineEmits(['leave', 'finish', 'replay', 'accept-gift'])
 
-const END_PHASES = ['rescue', 'rescueDialogue', 'outro', 'choice', 'victory']
+const END_PHASES = ['rescue', 'rescueDialogue', 'gift', 'outro', 'choice', 'victory']
 const shown = ref('')
 let typer = 0
 watch(
@@ -50,14 +50,14 @@ const page = computed(() => `${Math.min(props.dialogue.index + 1, props.dialogue
 const pct = computed(() => Math.min(100, (props.fragments / props.target) * 100))
 const showHud = computed(() => props.phase && props.phase !== 'intro' && props.phase !== 'card' && !END_PHASES.includes(props.phase) && !props.missionDone)
 const showCtrl = computed(() => !props.card && !END_PHASES.includes(props.phase))
+const showGift = computed(() => props.phase === 'gift')
 const showOutro = computed(() => !props.missionDone && (props.phase === 'outro' || props.phase === 'choice'))
 const showChoice = computed(() => !props.missionDone && props.phase === 'choice')
 const showVictory = computed(() => props.missionDone || props.phase === 'victory')
 const showLeave = computed(() => !props.missionDone && !END_PHASES.includes(props.phase))
 const nextLabel = computed(() => {
   const d = props.dialogue
-  if (d.kind === 'rescue' && d.index >= (d.lines?.length || 0) - 1) return '点击鼠标左键 · 收下礼物'
-  if (d.kind === 'pearl') return '点击鼠标左键 · 聆听公主的叮嘱'
+  if (d.kind === 'rescue' && d.index >= (d.lines?.length || 0) - 1) return '点击鼠标左键 · 看看礼物'
   return '点击鼠标左键 · 继续'
 })
 const fmt = (n) => n.toLocaleString('en-US')
@@ -112,6 +112,34 @@ const confetti = Array.from({ length: 76 }, (_, i) => {
             <span class="page">{{ page }}</span>
             <span class="next">{{ nextLabel }}</span>
           </div>
+        </div>
+      </div>
+    </transition>
+
+    <!-- ==================== 收下礼物：超级万年珍珠固定在屏幕正中央 ==================== -->
+    <transition name="gift">
+      <div
+        v-if="showGift"
+        class="gift-wrap"
+        role="button"
+        tabindex="0"
+        aria-label="点击屏幕收下超级万年珍珠"
+        @click="emit('accept-gift')"
+        @keydown.enter.prevent="emit('accept-gift')"
+        @keydown.space.prevent="emit('accept-gift')"
+      >
+        <div class="gift-rays" aria-hidden="true"></div>
+        <div class="gift-halo" aria-hidden="true"></div>
+        <div class="gift-pearl" aria-hidden="true">
+          <span class="gp-orbit"></span>
+          <span class="gp-glint"></span>
+          <span class="gp-glint g2"></span>
+          <span class="gp-glint g3"></span>
+        </div>
+        <div class="gift-label">
+          <div class="gift-title">超级万年珍珠</div>
+          <div class="gift-sub">人鱼王国的宝藏 · 神秘礼物</div>
+          <div class="gift-tip">点击屏幕收下礼物</div>
         </div>
       </div>
     </transition>
@@ -328,6 +356,143 @@ const confetti = Array.from({ length: 76 }, (_, i) => {
 .sub-enter-from, .sub-leave-to { opacity: 0; transform: translateX(-50%) translateY(16px); }
 .sub-leave-active { position: absolute; left: 50%; transform: translateX(-50%); }
 .sub-enter-from, .sub-leave-to { transform: translateX(-50%) translateY(16px); }
+
+/* ---------------- 收下礼物：珍珠固定在屏幕正中央 ---------------- */
+.gift-wrap {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+  cursor: pointer;
+  outline: none;
+  -webkit-tap-highlight-color: transparent;
+  background: radial-gradient(circle at 50% 50%, rgba(10, 58, 92, 0.30), rgba(2, 10, 24, 0.66));
+}
+.gift-rays {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: min(680px, 150vmin);
+  height: min(680px, 150vmin);
+  border-radius: 50%;
+  background: repeating-conic-gradient(from 0deg, rgba(255, 238, 178, 0.22) 0deg 5deg, transparent 5deg 18deg);
+  -webkit-mask-image: radial-gradient(circle, rgba(0, 0, 0, 0.95) 0%, rgba(0, 0, 0, 0.5) 34%, transparent 68%);
+  mask-image: radial-gradient(circle, rgba(0, 0, 0, 0.95) 0%, rgba(0, 0, 0, 0.5) 34%, transparent 68%);
+  pointer-events: none;
+  animation: giftSpin 28s linear infinite;
+}
+@keyframes giftSpin {
+  from { transform: translate(-50%, -50%) rotate(0deg); }
+  to { transform: translate(-50%, -50%) rotate(360deg); }
+}
+.gift-halo {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 340px;
+  height: 340px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(196, 246, 255, 0.58), rgba(120, 220, 255, 0.18) 42%, transparent 68%);
+  filter: blur(4px);
+  pointer-events: none;
+  animation: giftPulse 2.8s ease-in-out infinite;
+}
+@keyframes giftPulse {
+  0%, 100% { opacity: 0.85; transform: translate(-50%, -50%) scale(1); }
+  50% { opacity: 0.55; transform: translate(-50%, -50%) scale(1.12); }
+}
+/* 珍珠本体：正好落在屏幕正中，只做光晕呼吸、不上下漂移 */
+.gift-pearl {
+  position: relative;
+  width: 152px;
+  height: 152px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 34% 27%, #fff 0 9%, #e9ffff 20%, #a7edf6 44%, #6b83cc 68%, #2b3a74 100%);
+  box-shadow:
+    0 0 44px rgba(150, 235, 255, 0.85),
+    0 0 120px rgba(255, 224, 150, 0.45),
+    inset -16px -18px 32px rgba(28, 32, 84, 0.5),
+    inset 10px 12px 22px rgba(255, 255, 255, 0.45);
+  animation: giftPop 0.7s cubic-bezier(0.2, 1.35, 0.35, 1) both;
+}
+@keyframes giftPop {
+  0% { opacity: 0; transform: scale(0.35); }
+  100% { opacity: 1; transform: scale(1); }
+}
+/* 一圈细细的金色星环，斜着套在珍珠外 */
+.gp-orbit {
+  position: absolute;
+  left: -34px;
+  top: 50%;
+  width: 220px;
+  height: 220px;
+  margin-top: -110px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 231, 160, 0.75);
+  box-shadow: 0 0 14px rgba(255, 224, 150, 0.6);
+  transform: rotate(-20deg) scaleY(0.36);
+  animation: orbitTurn 12s linear infinite;
+  pointer-events: none;
+}
+@keyframes orbitTurn {
+  from { transform: rotate(-20deg) scaleY(0.36); }
+  to { transform: rotate(340deg) scaleY(0.36); }
+}
+.gp-glint {
+  position: absolute;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.95);
+  filter: blur(1px);
+  pointer-events: none;
+}
+.gp-glint { width: 18px; height: 18px; left: 34px; top: 18px; filter: blur(3px); }
+.gp-glint.g2 { width: 7px; height: 7px; left: auto; right: 28px; top: 48px; opacity: 0.85; }
+.gp-glint.g3 { width: 5px; height: 5px; left: 52px; top: auto; bottom: 34px; opacity: 0.7; }
+.gift-label {
+  position: absolute;
+  left: 50%;
+  top: calc(50% + 118px);
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: min(90vw, 560px);
+  text-align: center;
+  pointer-events: none;
+}
+.gift-title {
+  font-size: clamp(24px, 3.2vw, 36px);
+  font-weight: 700;
+  letter-spacing: 6px;
+  color: #fff4cc;
+  text-shadow: 0 0 24px rgba(255, 205, 100, 0.85), 0 0 46px rgba(120, 224, 255, 0.55), 0 2px 4px rgba(0, 0, 0, 0.6);
+}
+.gift-sub { font-size: 13px; letter-spacing: 2px; color: #c9e8f6; }
+.gift-tip {
+  margin-top: 10px;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 2px;
+  color: #08324a;
+  padding: 8px 26px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #ffe29a, #fff0c2);
+  box-shadow: 0 8px 26px rgba(255, 210, 120, 0.4);
+  animation: breathe 1.8s ease-in-out infinite;
+}
+.gift-enter-active { transition: opacity 0.45s ease; }
+.gift-leave-active { transition: opacity 0.35s ease; }
+.gift-enter-from, .gift-leave-to { opacity: 0; }
+@media (max-width: 640px) {
+  .gift-pearl { width: 116px; height: 116px; }
+  .gp-orbit { left: -26px; width: 168px; height: 168px; margin-top: -84px; }
+  .gift-label { top: calc(50% + 92px); }
+  .gift-title { letter-spacing: 4px; }
+}
 
 /* ---------------- 技能卡 ---------------- */
 .card-wrap {

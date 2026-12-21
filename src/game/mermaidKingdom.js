@@ -12,7 +12,8 @@
  *    · 光柱、气泡、鱼群等氛围
  *
  *  玩法状态机也在这里：intro → card → ready → dive → quest → collect
- *  → key → rescue → rescueDialogue → outro → choice → victory。
+ *  → key → rescue → rescueDialogue → gift → outro → choice → victory。
+ *  gift 阶段屏幕中央展示「超级万年珍珠」，点击屏幕收下后公主补一句台词。
  *  对白 / HUD 通过 hooks 交给 Vue 显示。
  * ============================================================
  */
@@ -43,6 +44,8 @@ const TARGET = new THREE.Vector3(KINGDOM.cage.x, KINGDOM.cage.y, KINGDOM.cage.z)
 const RESCUE_TIME = 5.6                 // 宫门打开 + 公主慢慢游到玩家面前的演出时长
 const TALK_DELAY = 0.6                  // 公主在玩家面前停稳后，隔一小会儿再开口
 const OUTRO_TIME = 2.8                  // 「敬请期待」字幕停留多久后出现两个选择
+const PRINCESS_SCALE = 1.0              // 公主与玩家同高（模型已按 PLAYER_H 归一，根节点取 1 倍）
+const GROUND_EPS = 0.03                 // 公主尾巴贴地时离地面的极小间隙
 // 公主道谢对白：前两句逐句点击，收下礼物后公主再说第 3 句（pearl），之后才进入「敬请期待」字幕
 const RESCUE_LINES = ['多亏有你，谢谢你救了我。', '这是送你的神秘礼物。']
 const PEARL_LINE = '这是超级万年珍珠，它会带你去往更加神秘的海域。'
@@ -193,6 +196,7 @@ export class MermaidKingdom {
     this.nearCage = false
     this.rescueT = -1
     this.rescueTalkDelay = 0
+    this.pearlLock = 0
     this.outroT = 0
     this.missionDone = false
     this.rewardClaimed = false
@@ -203,7 +207,6 @@ export class MermaidKingdom {
     this.rescueSpot = null
     this.rescueGate = null
     this.rescueFrom = null
-    this.rewardPearlAnchor = null
     this.nightCycle = 0.12
     this.nightBlend = 0
     this.nightSkyStars = null
@@ -1454,7 +1457,7 @@ export class MermaidKingdom {
     princess.uniforms.uTop.value.set('#ffe7b0')
     princess.uniforms.uTip.value.set('#ffc04d')
     princess.uniforms.uGlow.value.set('#fff0bf')
-    princess.root.scale.setScalar(0.92 / S)   // 抵消房间组的缩放，人鱼仍是世界尺度
+    princess.root.scale.setScalar(PRINCESS_SCALE / S)   // 抵消房间组的缩放，人鱼仍是世界尺度
     const crown = new THREE.Mesh(new THREE.TorusGeometry(0.19, 0.035, 8, 20), this.mats.gold)
     crown.position.set(0, 1.52, 0)
     crown.rotation.x = Math.PI / 2
@@ -1869,17 +1872,6 @@ export class MermaidKingdom {
     beam.visible = false
     this.beam = beam
     this.scene.add(beam)
-    const crown = new THREE.Group()
-    const pearl = new THREE.Mesh(new THREE.SphereGeometry(0.75, 20, 14), this.mats.window)
-    pearl.position.y = 0.8
-    crown.add(pearl)
-    const halo = new THREE.Mesh(new THREE.TorusGeometry(1.2, 0.07, 8, 48), this.mats.gold)
-    halo.rotation.x = Math.PI / 2
-    crown.add(halo)
-    crown.position.set(KINGDOM.palace.x, -22, KINGDOM.palace.z)
-    crown.visible = false
-    this.rewardPearl = crown
-    this.scene.add(crown)
   }
 
   attachHero(hero) {
@@ -2116,6 +2108,8 @@ export class MermaidKingdom {
   advance() {
     if (this.phase === 'intro' || this.phase === 'quest' || this.phase === 'rescueDialogue') {
       if (!this.dialogue.active) return
+      // 收下礼物那一下的连点不要顺手把公主的第三句也跳过去
+      if (this.pearlLock > 0) return
       this.dialogue.index++
       if (this.dialogue.index >= this.dialogue.lines.length) {
         this.endDialogue()
@@ -2152,25 +2146,10 @@ export class MermaidKingdom {
       this.phase = 'collect'
       this.hooks.onHint?.('WASD 游动 · Q 上浮 · E 下沉 · 按住空格连续拾取')
     } else if (this.dialogue.kind === 'rescue') {
-      // 收下公主的礼物：发放一次奖励并让珍珠浮现在公主身旁，随后公主再说一句珍珠的来历
-      if (!this.rewardClaimed) {
-        this.rewardClaimed = true
-        this.hooks.onReward?.({ id: 'super-ten-thousand-year-pearl', name: '超级万年珍珠' })
-      }
-      if (this.rewardPearl) {
-        this.rewardPearl.visible = true
-        if (this.rescueSpot) {
-          const side = this.rescueSpot.x <= this.pos.x ? 1 : -1
-          this.rewardPearlAnchor = new THREE.Vector3(
-            this.rescueSpot.x + side * 1.2,
-            this.rescueSpot.y + 2.15,
-            this.rescueSpot.z + 0.15
-          )
-        }
-      }
-      // 收下礼物后公主再补一句「这是超级万年珍珠……」，说完才进入字幕
-      this.phase = 'rescueDialogue'
-      this.startDialogue([PEARL_LINE], 'pearl')
+      // 公主说完「这是送你的神秘礼物」→ 超级万年珍珠出现在屏幕正中央，等玩家点击屏幕收下
+      this.phase = 'gift'
+      this.outroT = 0
+      this.hooks.onHint?.('')
       return
     } else if (this.dialogue.kind === 'pearl') {
       // 第三句说完 → 显示「游戏还在探索中……，请敬请期待。」字幕，再出现两个选择
@@ -2178,6 +2157,16 @@ export class MermaidKingdom {
       this.outroT = 0
       this.hooks.onHint?.('')
     }
+  }
+
+  /** 玩家点击屏幕收下超级万年珍珠：只发一次奖励，随后公主补一句珍珠的来历 */
+  acceptGift() {
+    if (this.phase !== 'gift' || this.rewardClaimed) return
+    this.rewardClaimed = true
+    this.hooks.onReward?.({ id: 'super-ten-thousand-year-pearl', name: '超级万年珍珠' })
+    this.phase = 'rescueDialogue'
+    this.pearlLock = 0.45
+    this.startDialogue([PEARL_LINE], 'pearl')
   }
 
   /** 选择「游戏结束」：弹出顺利通关卡片（界面层播放庆祝彩带） */
@@ -2241,7 +2230,7 @@ export class MermaidKingdom {
   }
 
   isRescueCinematic() {
-    return this.phase === 'rescue' || this.phase === 'rescueDialogue' ||
+    return this.phase === 'rescue' || this.phase === 'rescueDialogue' || this.phase === 'gift' ||
       this.phase === 'outro' || this.phase === 'choice' || this.phase === 'victory'
   }
 
@@ -2256,14 +2245,15 @@ export class MermaidKingdom {
     this.vel.set(0, 0, 0)
     this.keys.clear()
     this.yaw = Math.PI
-    // 落点放在玩家前方偏一侧：在玩家面前，又不会被玩家自己的身体挡住视线
+    // 落点放在玩家前方偏一侧：在玩家面前，又不会被玩家自己的身体挡住视线。
+    // 都贴着宫殿台基顶面（与宫门同一水平），让公主在地面上滑行而不是悬在半空。
     const side = this.pos.x >= gate.x ? 1 : -1
     const floorY = this.gateFloorY ?? (gate.y - 1.5)
-    const spotZ = clamp(this.pos.z - 3.1, gate.z + 2.5, gate.z + 4.4)
+    const spotZ = clamp(this.pos.z - 3.1, gate.z + 2.2, gate.z + 3.2)
     const spotX = clamp(gate.x - side * 1.35, gate.x - 2.6, gate.x + 2.6)
-    const spotY = Math.max(this.pos.y + 0.12, floorY + 1.05)
-    this.rescueSpot = new THREE.Vector3(spotX, spotY, spotZ)
-    this.rescueGate = new THREE.Vector3(gate.x, Math.max(floorY + 1.05, spotY - 0.25), gate.z + 1.15)
+    const groundY = floorY + GROUND_EPS
+    this.rescueSpot = new THREE.Vector3(spotX, groundY, spotZ)
+    this.rescueGate = new THREE.Vector3(gate.x, groundY, gate.z + 1.15)
     this.rescueFrom = this.princess
       ? this.princess.root.getWorldPosition(new THREE.Vector3())
       : new THREE.Vector3(KINGDOM.palace.x, spotY, KINGDOM.palace.z)
@@ -2740,19 +2730,6 @@ export class MermaidKingdom {
     if (this.bubblesMat) this.bubblesMat.uniforms.uTime.value = t
     this.sky.position.copy(this.camera.position)
 
-    if (this.rewardPearl?.visible) {
-      if (this.rewardPearlAnchor) {
-        this.rewardPearl.position.set(
-          this.rewardPearlAnchor.x,
-          this.rewardPearlAnchor.y + Math.sin(t * 1.4) * 0.20,
-          this.rewardPearlAnchor.z
-        )
-      } else {
-        this.rewardPearl.position.y = -22 + Math.sin(t * 1.4) * 0.22
-      }
-      this.rewardPearl.rotation.y = t * 0.35
-    }
-
     // 宫殿顶上的明珠：缓慢一起一伏，远远就能认出来
     if (this.crownOrb) {
       const s1 = 1 + Math.sin(t * 1.1) * 0.06
@@ -2819,11 +2796,12 @@ export class MermaidKingdom {
     // 开门出场动画还没结束：交给 updateStory，避免一帧更新两次
     if (this.rescueT >= 0 && !this.missionDone) return
 
-    const afterRescue = this.phase === 'rescueDialogue' || this.phase === 'outro' ||
-      this.phase === 'choice' || this.phase === 'victory'
+    const afterRescue = this.phase === 'rescueDialogue' || this.phase === 'gift' ||
+      this.phase === 'outro' || this.phase === 'choice' || this.phase === 'victory'
     if (afterRescue && this.rescueSpot) {
       pr.root.visible = true
-      const bob = Math.sin(t * 1.55) * 0.075
+      // 尾巴贴地，只保留极小的上下呼吸，不再整体悬在半空
+      const bob = Math.sin(t * 1.55) * 0.02
       this.setPrincessWorld(this.rescueSpot.x, this.rescueSpot.y + bob, this.rescueSpot.z)
       const dx = this.pos.x - this.rescueSpot.x
       const dz = this.pos.z - this.rescueSpot.z
@@ -2837,14 +2815,15 @@ export class MermaidKingdom {
     }
 
     if (!this.missionDone) {
-      // 还在寝殿里：小幅浮沉待机（局部坐标，房间组已缩放）
+      // 还在寝殿里：尾尖落在台基上，只做极小幅度的呼吸起伏（局部坐标，房间组已缩放）
       pr.update(dt, t, { moving: false })
-      pr.root.position.y = this.princessHome.y + 0.22 + Math.sin(t * 1.1) * 0.18
+      pr.root.position.y = this.princessHome.y + Math.sin(t * 1.1) * 0.03
       pr.root.rotation.y = Math.PI + Math.sin(t * 0.6) * 0.16
     }
   }
 
   updateStory(dt) {
+    if (this.pearlLock > 0) this.pearlLock = Math.max(0, this.pearlLock - dt)
     if (this.phase === 'card' && !this.cardVisible) {
       this.cardDelay -= dt
       if (this.cardDelay <= 0) {
@@ -2894,7 +2873,7 @@ export class MermaidKingdom {
         const t1 = smoothstep(0.12, 0.60, k)
         const t2 = smoothstep(0.50, 1.0, k)
         const pos = from.clone().lerp(gate, t1).lerp(this.rescueSpot, t2)
-        pos.y += Math.sin(Math.PI * k) * 0.42
+        // 全程贴着地面滑行：起点（寝殿台基）→ 宫门地面 → 落点地面，不再中途抬起
         this.setPrincessWorld(pos.x, pos.y, pos.z)
 
         // 朝向：游动时朝前方，最后 15% 转向玩家
@@ -2961,7 +2940,6 @@ export class MermaidKingdom {
   reset(keepProgress = false) {
     const rescued = keepProgress && this.missionDone
     this.phase = 'intro'
-    if (this.rewardPearl) this.rewardPearl.visible = false
     if (!keepProgress) {
       this.fragments = 0
       this.hasKey = false
@@ -2970,6 +2948,7 @@ export class MermaidKingdom {
     }
     this.rescueT = -1
     this.rescueTalkDelay = 0
+    this.pearlLock = 0
     this.outroT = 0
     this.cardVisible = false
     this.diveTimer = 0
@@ -3003,7 +2982,6 @@ export class MermaidKingdom {
       this.rescueSpot = null
       this.rescueGate = null
       this.rescueFrom = null
-      this.rewardPearlAnchor = null
       for (const d of this.gateDoors || []) d.hinge.rotation.y = 0
       if (this.princess) {
         this.princess.root.visible = true
@@ -3012,11 +2990,9 @@ export class MermaidKingdom {
       }
       if (this.guide) this.guide.visible = false
       if (this.beam) this.beam.visible = false
-      if (this.rewardPearl) this.rewardPearl.visible = false
     } else {
       for (const d of this.gateDoors || []) d.hinge.rotation.y = d.sx * 1.5
       if (this.princess) this.princess.root.visible = true
-      if (this.rewardPearl && this.rewardClaimed) this.rewardPearl.visible = true
     }
     if (!keepProgress) {
       // 珠宝全部复原

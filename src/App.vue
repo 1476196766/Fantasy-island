@@ -127,6 +127,10 @@ function onRealmReward(reward) {
   if (!reward || reward.id !== 'super-ten-thousand-year-pearl') return
   showToast(`收下神秘礼物：${reward.name}`, 'success')
 }
+/** 屏幕中央的超级万年珍珠：点击屏幕收下礼物，再让公主说出第三句台词 */
+function onRealmAcceptGift() {
+  game?.kingdom?.acceptGift?.()
+}
 function onRealmPhase(p) {
   realmPhase.value = p
 }
@@ -1702,6 +1706,7 @@ onBeforeUnmount(() => {
       @leave="leaveMermaid"
       @finish="onRealmFinish"
       @replay="onRealmReplay"
+      @accept-gift="onRealmAcceptGift"
     />
 
     <!-- ==================== 昼夜指示器 ==================== -->
