@@ -44,7 +44,7 @@ const TARGET = new THREE.Vector3(KINGDOM.cage.x, KINGDOM.cage.y, KINGDOM.cage.z)
 const RESCUE_TIME = 5.6                 // 宫门打开 + 公主慢慢游到玩家面前的演出时长
 const TALK_DELAY = 0.6                  // 公主在玩家面前停稳后，隔一小会儿再开口
 const OUTRO_TIME = 2.8                  // 「敬请期待」字幕停留多久后出现两个选择
-const PRINCESS_SCALE = 1.0              // 公主与玩家同高（模型已按 PLAYER_H 归一，根节点取 1 倍）
+const PRINCESS_SCALE = 1.25             // 公主比玩家高一点：玩家实测 1.35m（潜水装备外形约 1.52m），公主约 1.69m
 const GROUND_EPS = 0.03                 // 公主尾巴贴地时离地面的极小间隙
 // 公主道谢对白：前两句逐句点击，收下礼物后公主再说第 3 句（pearl），之后才进入「敬请期待」字幕
 const RESCUE_LINES = ['多亏有你，谢谢你救了我。', '这是送你的神秘礼物。']
