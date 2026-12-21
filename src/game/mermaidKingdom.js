@@ -41,6 +41,9 @@ const P_Y_OFF = PLAYER_H * 0.5          // 玩家坐标记在身体中心，模�
 const TARGET = new THREE.Vector3(KINGDOM.cage.x, KINGDOM.cage.y, KINGDOM.cage.z)
 const RESCUE_TIME = 3.1                 // 宫门打开 + 公主游到玩家面前的演出时长
 const OUTRO_TIME = 2.8                  // 「敬请期待」字幕停留多久后出现两个选择
+// 公主道谢对白：前两句逐句点击，收下礼物后公主再说第 3 句（pearl），之后才进入「敬请期待」字幕
+const RESCUE_LINES = ['多亏有你，谢谢你救了我。', '这是送你的神秘礼物。']
+const PEARL_LINE = '这是超级万年珍珠，它会带你去往更加神秘的海域。'
 const EMPTY_KEYS = new Set()
 
 /** 海床高度（摆放物体和生成网格共用同一套公式） */
@@ -2097,7 +2100,7 @@ export class MermaidKingdom {
       this.phase = 'collect'
       this.hooks.onHint?.('WASD 游动 · Q 上浮 · E 下沉 · 按住空格连续拾取')
     } else if (this.dialogue.kind === 'rescue') {
-      // 收下公主的礼物：发放一次奖励，随后显示「敬请期待」字幕，再出现两个选择
+      // 收下公主的礼物：发放一次奖励并让珍珠浮现在公主身旁，随后公主再说一句珍珠的来历
       if (!this.rewardClaimed) {
         this.rewardClaimed = true
         this.hooks.onReward?.({ id: 'super-ten-thousand-year-pearl', name: '超级万年珍珠' })
@@ -2113,6 +2116,12 @@ export class MermaidKingdom {
           )
         }
       }
+      // 收下礼物后公主再补一句「这是超级万年珍珠……」，说完才进入字幕
+      this.phase = 'rescueDialogue'
+      this.startDialogue([PEARL_LINE], 'pearl')
+      return
+    } else if (this.dialogue.kind === 'pearl') {
+      // 第三句说完 → 显示「游戏还在探索中……，请敬请期待。」字幕，再出现两个选择
       this.phase = 'outro'
       this.outroT = 0
       this.hooks.onHint?.('')
@@ -2797,7 +2806,7 @@ export class MermaidKingdom {
           this.phase = this.rewardClaimed ? 'choice' : 'rescueDialogue'
           this.beam.visible = false
           if (!this.rewardClaimed && !this.dialogue.active) {
-            this.startDialogue(['多亏有你，谢谢你救了我。', '这是送你的神秘礼物。'], 'rescue')
+            this.startDialogue(RESCUE_LINES, 'rescue')
           }
         } else {
           this.phase = 'key'
@@ -2859,11 +2868,8 @@ export class MermaidKingdom {
         this.setPrincessWorld(this.rescueSpot.x, this.rescueSpot.y, this.rescueSpot.z)
         this.princess.root.rotation.y =
           Math.atan2(this.pos.x - this.rescueSpot.x, this.pos.z - this.rescueSpot.z) + Math.PI
-        // 公主一句一句地说，每句都需要点击推进
-        this.startDialogue([
-          '多亏有你，谢谢你救了我。',
-          '这是送你的神秘礼物。',
-        ], 'rescue')
+        // 公主一句一句地说，每句都需要点击推进；收下礼物后还有第 3 句
+        this.startDialogue(RESCUE_LINES, 'rescue')
       }
     } else if (this.phase === 'outro') {
       // 「游戏还在探索中……，请敬请期待。」字幕展示完毕 → 出现两个选择

@@ -57,6 +57,7 @@ const showLeave = computed(() => !props.missionDone && !END_PHASES.includes(prop
 const nextLabel = computed(() => {
   const d = props.dialogue
   if (d.kind === 'rescue' && d.index >= (d.lines?.length || 0) - 1) return '点击鼠标左键 · 收下礼物'
+  if (d.kind === 'pearl') return '点击鼠标左键 · 聆听公主的叮嘱'
   return '点击鼠标左键 · 继续'
 })
 const fmt = (n) => n.toLocaleString('en-US')
