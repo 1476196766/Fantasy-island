@@ -7,7 +7,7 @@ export class KingdomSolids {
   constructor(k) {
     // 宫殿外层大门会随剧情转动，单独做动态碰撞盒；其余场景烘成静态 BVH
     const doors = k.gateDoors || []
-    const ignored=new Set([k.sea,k.sky,k.rays,k.footShadow,k.curtain,k.princess.root,...doors.map(d=>d.hinge)])
+    const ignored=new Set([k.sea,k.sky,k.rays,k.footShadow,k.curtain,k.princess.root,k.crabs,k.islandStars,...doors.map(d=>d.hinge)])
     const parts=[], m=new Matrix4()
     let n=0
     k.scene.updateMatrixWorld(true)

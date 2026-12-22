@@ -49,6 +49,9 @@ export const JEWELS = [
 /** 海底一共铺多少件珠宝（按 weight 分配，凑不满的补贝壳币） */
 export const JEWEL_COUNT = 900
 
+/** 人鱼王国岛屿周边海底额外多铺的珠宝数量（环岛一圈，刚下潜就能看到成片宝光） */
+export const ISLAND_JEWELS = 130
+
 // ---------- 对白 ----------
 // 第一段：刚踏上人鱼王国的海岸
 export const DIALOGUE_INTRO = [

@@ -20,7 +20,9 @@
 import * as THREE from 'three'
 import { reef, shellRoof } from './reef.js'
 import { KingdomSolids } from './kingdomSolids.js'
-import { KINGDOM, KEY, JEWELS, JEWEL_COUNT } from './kingdomConfig.js'
+import { KINGDOM, KEY, JEWELS, JEWEL_COUNT, ISLAND_JEWELS } from './kingdomConfig.js'
+import { makePalm, getPalmMaterial } from './flora.js'
+import { createCrabField } from './beachProps.js'
 import { createMermaid } from './mermaid.js'
 import { createPrincessModel } from './princessModel.js'
 import { createDiver } from './diver.js'
@@ -76,6 +78,84 @@ function bedHeight(x, z) {
   const t2 = 1 - smoothstep(52, 70, d)
   const t3 = 1 - smoothstep(84, 108, d)
   return base + t1 * 7 + (t2 - t1 * 0.35) * 4.2 + t3 * 2.4
+}
+
+/* ------------------------------------------------------------
+ *  王国岛沙滩海星：圆润五角星（挤出倒角 + 中心微鼓）
+ *  与家岛浅滩的五角海星同款造型，换成更鲜亮的热带配色
+ * ---------------------------------------------------------- */
+function makeIslandStarfishGeo() {
+  const shape = new THREE.Shape()
+  const arms = 5
+  for (let i = 0; i <= arms * 2; i++) {
+    const a = (i / (arms * 2)) * Math.PI * 2 - Math.PI / 2
+    const r = i % 2 === 0 ? 0.46 : 0.20
+    const px = Math.cos(a) * r
+    const py = Math.sin(a) * r
+    if (i === 0) shape.moveTo(px, py)
+    else shape.lineTo(px, py)
+  }
+  shape.closePath()
+  const body = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.06,
+    bevelEnabled: true,
+    bevelThickness: 0.05,
+    bevelSize: 0.05,
+    bevelSegments: 3,
+    curveSegments: 2,
+  })
+  body.rotateX(-Math.PI / 2)          // 摊平到 XZ 面，厚度朝上
+  body.translate(0, 0.05, 0)          // 底面落在 y=0
+  const knob = new THREE.SphereGeometry(0.115, 10, 6).toNonIndexed()
+  knob.scale(1, 0.55, 1)
+  knob.translate(0, 0.125, 0)
+  const merged = mergeGeometries([body, knob], false)
+  body.dispose()
+  knob.dispose()
+  return merged
+}
+
+/** 在岛沙滩上撒海星（全部并入 islandGroup，局部坐标；不参与碰撞） */
+function buildIslandStarfish(g, isl) {
+  const group = new THREE.Group()
+  group.name = 'islandStarfish'
+  const colors = ['#ff8a5c', '#ff5f8f', '#ffd25a', '#c18bff', '#66cfff', '#7ef0b4']
+  const geo = makeIslandStarfishGeo()
+  const buckets = colors.map(() => [])
+  for (let i = 0; i < 20; i++) {
+    const wet = i >= 13           // 后半批靠水线湿沙，前半批在干沙滩
+    const a = rand(0, Math.PI * 2)
+    const r = wet ? rand(13.2, 16.0) : rand(2.8, 12.6)
+    const x = Math.cos(a) * r
+    const z = Math.sin(a) * r
+    if (Math.hypot(x, z) < 2.2) continue   // 别压着出生点
+    buckets[randInt(0, colors.length - 1)].push({ x, z, wet })
+  }
+  const dummy = new THREE.Object3D()
+  buckets.forEach((list, ci) => {
+    if (!list.length) return
+    const mat = new THREE.MeshStandardMaterial({
+      color: colors[ci],
+      roughness: 0.5,
+      metalness: 0.06,
+      emissive: new THREE.Color(colors[ci]),
+      emissiveIntensity: 0.22,
+    })
+    const inst = new THREE.InstancedMesh(geo, mat, list.length)
+    list.forEach((s, i) => {
+      const wx = isl.x + s.x, wz = isl.z + s.z
+      dummy.position.set(s.x, sandHeight({ x: wx, z: wz }) + 0.004, s.z)
+      dummy.rotation.set(rand(-0.10, 0.10), rand(0, Math.PI * 2), rand(-0.10, 0.10))
+      dummy.scale.setScalar(s.wet ? rand(0.42, 0.70) : rand(0.5, 0.92))
+      dummy.updateMatrix()
+      inst.setMatrixAt(i, dummy.matrix)
+    })
+    inst.instanceMatrix.needsUpdate = true
+    inst.frustumCulled = false
+    group.add(inst)
+  })
+  g.add(group)
+  return group
 }
 
 /* ------------------------------------------------------------
@@ -514,52 +594,38 @@ export class MermaidKingdom {
       rock.scale.y = rand(0.6, 1.1)
       g.add(rock)
     }
-    // 共享带叶脊的弯曲叶片，边缘有细小裂隙。
-    const frond = new THREE.PlaneGeometry(1, 1, 2, 24)
-    const fp = frond.attributes.position
-    const greens = []
-    for (let j = 0; j < fp.count; j++) {
-      const t = 0.5 - fp.getY(j), x = fp.getX(j)
-      const cut = Math.round(t * 24) % 3 === 1 ? 0.70 : 1
-      const w = Math.sin(Math.PI * t) * cut
-      fp.setXYZ(j, x * w, 0.8 * Math.sin(t * 3.5) - t * t * 0.57 - Math.abs(x) * w * 0.42, t * 3.25)
-      greens.push(0.07 + t * 0.35, 0.31 + t * 0.49, 0.14 - t * 0.075)
+    // ---- 家岛同款椰子树：弯曲带环纹的树干 + 羽状复叶 + 椰子，随风轻摆 ----
+    // 四棵错落在岛的两侧与后方，避开出生点和正对王城的入海方向
+    const palmSpots = [
+      { x: -9.6, z: 3.6, s: 1.02 },
+      { x: 8.9, z: 4.8, s: 1.12 },
+      { x: -12.4, z: -3.2, s: 0.88 },
+      { x: 12.2, z: -4.6, s: 0.95 },
+    ]
+    for (const p of palmSpots) {
+      const palm = makePalm({ scale: p.s })
+      const wx = isl.x + p.x, wz = isl.z + p.z
+      // makePalm 原点在树根，按沙丘表面高度落位并稍微压进沙里一点
+      palm.position.set(p.x, sandHeight({ x: wx, z: wz }) - 0.12, p.z)
+      palm.rotation.y = rand(0, Math.PI * 2)
+      g.add(palm)
     }
-    frond.setAttribute('color', new THREE.Float32BufferAttribute(greens, 3))
-    frond.computeVertexNormals()
-    const leafMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.69, side: THREE.DoubleSide })
-    this.fronds = []
-    const coconut = new THREE.SphereGeometry(0.19, 9, 7)
-    const husk = new THREE.MeshStandardMaterial({ color: 0x958638, roughness: 0.82 })
-    for (let i = 0; i < 2; i++) {
-      const a = 1.2 + i * 2.4
-      const x = Math.cos(a) * isl.r * 0.45
-      const z = Math.sin(a) * isl.r * 0.45
-      const trunk = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.18, 0.3, 5.4, 8),
-        new THREE.MeshStandardMaterial({ color: 0x9a7a52, roughness: 0.9 })
-      )
-      trunk.position.set(x, 2.7, z)
-      trunk.rotation.z = rand(-0.1, 0.1)
-      g.add(trunk)
-      const crown = new THREE.Group()
-      crown.position.set(x - 2.7 * Math.sin(trunk.rotation.z), 2.7 + 2.7 * Math.cos(trunk.rotation.z), z)
-      g.add(crown)
-      for (let k = 0; k < 10; k++) {
-        const leaf = new THREE.Mesh(frond, leafMat)
-        leaf.rotation.set(0, k * 2.4 + i, 0, 'YXZ')
-        leaf.scale.setScalar(1 - k * 0.035)
-        leaf.userData.pitch = 0.32 - 0.068 * k
-        this.fronds.push(leaf)
-        crown.add(leaf)
-      }
-      for (let j = 0; j < 3; j++) {
-        const fruit = new THREE.Mesh(coconut, husk)
-        fruit.position.set(0.26 * Math.sin(j * 2.1), -0.23, 0.26 * Math.cos(j * 2.1))
-        fruit.scale.y = 1.28
-        crown.add(fruit)
-      }
-    }
+
+    // ---- 沙滩海星：圆润五角星，多个鲜亮热带配色（不参与碰撞） ----
+    this.islandStars = buildIslandStarfish(g, isl)
+
+    // ---- 沙滩小螃蟹：家岛同款，会横着爬、会摆腿和开合钳子（不参与碰撞） ----
+    this.crabs = createCrabField({
+      count: 8,
+      cx: isl.x,
+      cz: isl.z,
+      rMin: 3.6,
+      rMax: 13.2,
+      groundY: (x, z) => sandHeight({ x, z }),
+      avoid: (x, z) => Math.hypot(x - isl.x, z - isl.z) < 3.6,
+      walkRatio: 0.72,
+    })
+    this.scene.add(this.crabs)
 
     g.position.set(isl.x, 0, isl.z)
     this.scene.add(g)
@@ -1639,9 +1705,13 @@ export class MermaidKingdom {
 
   // ---------------- 珠宝 ----------------
   buildJewels() {
-    // 按权重分配数量
+    // 按权重分配数量；岛屿周边另外再铺 ISLAND_JEWELS 件
     const totalW = JEWELS.reduce((a, j) => a + j.weight, 0)
-    const plan = JEWELS.map((j) => ({ j, n: Math.round((j.weight / totalW) * JEWEL_COUNT) }))
+    const plan = JEWELS.map((j) => ({
+      j,
+      n: Math.round((j.weight / totalW) * JEWEL_COUNT),
+      extra: Math.round((j.weight / totalW) * ISLAND_JEWELS),
+    }))
 
     const geoByShape = {
       gem: new THREE.OctahedronGeometry(0.5, 0),
@@ -1652,7 +1722,7 @@ export class MermaidKingdom {
     }
 
     const dummy = new THREE.Object3D()
-    for (const { j, n } of plan) {
+    for (const { j, n, extra } of plan) {
       const geo = geoByShape[j.shape]
       const mat = patchJewelMaterial(new THREE.MeshStandardMaterial({
         color: new THREE.Color(j.color),
@@ -1661,25 +1731,34 @@ export class MermaidKingdom {
         metalness: j.shape === 'pearl' ? 0.25 : 0.65,
         roughness: j.shape === 'pearl' ? 0.18 : 0.12,
       }))
-      const mesh = new THREE.InstancedMesh(geo, mat, n)
+      const total = n + extra
+      const mesh = new THREE.InstancedMesh(geo, mat, total)
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
       mesh.frustumCulled = false
       this.scene.add(mesh)
 
-      for (let i = 0; i < n; i++) {
-        // 分布：宫内 25%、广场 30%、外围 45%
+      for (let i = 0; i < total; i++) {
+        // 分布：宫内 25%、广场 30%、外围 45%；最后 extra 件环岛铺开
         let x, z
-        if (i % 10 < 3) {
-          x = KINGDOM.palace.x + rand(-34, 34)
-          z = KINGDOM.palace.z + rand(-6, 34)
-        } else if (i % 10 < 6) {
-          x = KINGDOM.city.x + rand(-90, 90)
-          z = KINGDOM.city.z + rand(-90, 90)
+        if (i < n) {
+          if (i % 10 < 3) {
+            x = KINGDOM.palace.x + rand(-34, 34)
+            z = KINGDOM.palace.z + rand(-6, 34)
+          } else if (i % 10 < 6) {
+            x = KINGDOM.city.x + rand(-90, 90)
+            z = KINGDOM.city.z + rand(-90, 90)
+          } else {
+            const a = rand(0, Math.PI * 2)
+            const r = rand(72, 285)
+            x = KINGDOM.city.x + Math.cos(a) * r
+            z = KINGDOM.city.z + Math.sin(a) * r * 0.9
+          }
         } else {
+          // 人鱼王国岛屿周边：环岛 20~58m 的海底，刚下潜就能看到成片珠宝
           const a = rand(0, Math.PI * 2)
-          const r = rand(72, 285)
-          x = KINGDOM.city.x + Math.cos(a) * r
-          z = KINGDOM.city.z + Math.sin(a) * r * 0.9
+          const r = rand(20, 58)
+          x = KINGDOM.island.x + Math.cos(a) * r
+          z = KINGDOM.island.z + Math.sin(a) * r
         }
         const ground = bedHeight(x,z)
         const y = Math.max(ground, 3-this.solids.distance(new THREE.Vector3(x,3,z), new THREE.Vector3(0,-1,0),3-ground))+.68
@@ -2713,10 +2792,10 @@ export class MermaidKingdom {
       shadow.quaternion.setFromUnitVectors(this.shadowAxis,
         this.shadowNormal.set(dx * SAND_SCALE, h, dz * SAND_SCALE).normalize())
     }
-    const gust = 0.035 + 0.015 * Math.sin(t * 0.67)
-    for (const leaf of this.fronds) {
-      leaf.rotation.x = leaf.userData.pitch + gust * Math.sin(t * 1.8 + leaf.rotation.y + leaf.parent.position.x * 0.3)
-    }
+    // 椰子树随风轻摆（与家岛共用 getPalmMaterial 的风摆 uniform）
+    getPalmMaterial().userData.uTime.value = t
+    // 岛沙滩上的小螃蟹：走动、摆腿、开合钳子
+    this.crabs?.userData.update?.(dt, t)
     updateKingdomShaders(t)
     this.sky.visible = this.camera.position.y > -1.5
     this.sea.material.uniforms.uTime.value = t

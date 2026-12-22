@@ -72,6 +72,7 @@ const puzzleOpen = ref(false)        // 拼图面板是否打开
 const puzzleFresh = ref(false)       // 本次是「刚获得碎片」的弹窗（带开启/关闭按钮）
 const puzzleHighlight = ref(-1)      // 刚刚点亮的那一片（0 基）
 const capsuleCinema = ref(false)     // 集齐后的演示动画
+const capsuleTaken = ref(false)      // 是否已点击「收下」拿到时光胶囊
 const cinemaStep = ref(0)            // 动画分镜进度
 let cinemaTimers = []
 
@@ -482,6 +483,7 @@ function restart() {
   puzzleFresh.value = false
   puzzleHighlight.value = -1
   capsuleCinema.value = false
+  capsuleTaken.value = false
   capsuleReadyToPlay = false
   cinemaTimers.forEach(cancelUi)
   cinemaTimers = []
@@ -591,17 +593,21 @@ function playCapsuleCinema() {
   cinemaStep.value = 0
   game?.setControlLock(true)
   cinemaTimers.forEach(cancelUi)
+  // 分镜紧凑一些：约 0.7 秒就出现「点击收下」，不必干等动画播完
   cinemaTimers = [1, 2, 3, 4].map((s, i) =>
-    scheduleUi(() => (cinemaStep.value = s), 650 + i * 1050)
+    scheduleUi(() => (cinemaStep.value = s), 350 + i * 380)
   )
 }
 
+/** 点击「收下」：拿到时光胶囊，关闭演出并立即恢复移动 */
 function closeCinema() {
+  if (!capsuleCinema.value) return
   capsuleCinema.value = false
+  capsuleTaken.value = true
   cinemaTimers.forEach(cancelUi)
   cinemaTimers = []
   game?.setControlLock(false)
-  showToast('🌀 神秘海域已解锁 —— 驶向两座小岛东侧的外海', 'success')
+  showToast('🎁 已收下时光胶囊 · 神秘海域已解锁，驶向两座小岛东侧的外海', 'success')
 }
 
 // ---------- 神秘海域 ----------
@@ -1621,7 +1627,7 @@ onBeforeUnmount(() => {
           </div>
 
           <button class="btn-primary puzzle-close" @click="closePuzzle">
-            {{ state.capsule ? '开启时光胶囊' : '关 闭' }}
+            {{ state.capsule ? (capsuleTaken ? '关 闭' : '收下时光胶囊') : '关 闭' }}
           </button>
         </div>
       </div>
@@ -1649,7 +1655,8 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <button v-if="cinemaStep >= 4" class="btn-primary cine-btn" @click="closeCinema">继续</button>
+        <button v-if="cinemaStep >= 2" class="btn-primary cine-btn" @click="closeCinema">点击收下</button>
+        <p v-if="cinemaStep >= 2" class="cine-hint">收下时光胶囊，继续冒险</p>
       </div>
     </transition>
 
@@ -3278,8 +3285,17 @@ onBeforeUnmount(() => {
 }
 .cine-btn {
   position: relative;
-  margin-top: 30px;
+  margin-top: 26px;
   animation: textUp 0.7s cubic-bezier(0.22, 1.1, 0.36, 1) both;
+}
+.cine-hint {
+  position: relative;
+  margin: 10px 0 0;
+  font-size: 12.5px;
+  letter-spacing: 2px;
+  color: #a9dcff;
+  opacity: 0.9;
+  animation: textUp 0.6s cubic-bezier(0.22, 1.1, 0.36, 1) both;
 }
 
 /* ==================== 神秘海域：锁区提示 ==================== */
